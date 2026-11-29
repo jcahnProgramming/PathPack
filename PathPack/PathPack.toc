@@ -1,16 +1,23 @@
 ## Interface: 16001
 ## Title: PathPack
-## Notes: Shared core for PathPack class packs (settings window, saved state, feature toggles) plus General features such as Time To Level.
+## Notes: Shared core for PathPack class packs (settings window, saved state, feature toggles) plus General features: Time To Level and a group buff menu and timer window.
 ## Author: Path
-## Version: 0.2.0
+## Version: 0.3.3
 ## SavedVariablesPerCharacter: PathPackCharDB
 
 Core\API.lua
+#@debug@
+Dev\DevLog.lua
+#@end-debug@
 Core\DB.lua
 Core\Theme.lua
+Core\Panel.lua
 Core\Registry.lua
+Core\Buffs.lua
 Core\SettingsUI.lua
 Core\Slash.lua
 Core\General.lua
 
 Features\TimeToLevel.lua
+Features\GroupBuffsMenu.lua
+Features\GroupBuffsTimers.lua

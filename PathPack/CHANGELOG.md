@@ -3,6 +3,86 @@
 All notable changes to PathPack (core) are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.3.3]
+
+### Fixed
+- **No aura reads in combat.** On Forever, addon code can't read auras in combat at all: `GetAuraDataByIndex` errors with "Auras cannot be accessed when secret while tainted by 'PathPack'". From `PLAYER_REGEN_DISABLED` (and for 10 seconds after any aura read error) until `PLAYER_REGEN_ENABLED`, PathPack calls no aura-reading API (`GetAuraDataByIndex`, `GetAuraDataBySpellName`, `GetAuraDataByAuraInstanceID`), so there are no errors or spam. Leaving combat rescans everyone at once, and again half a second later in case lockdown lasts a little longer.
+- **False "gone" in combat.** 0.3.2 could gray out buffs that were still up: a lookup returned nothing because access was blocked, and that was read as "removed". Lookups are no longer used for presence at all. In combat a buff turns gray only when:
+  - a plain (non-secret) ID in the `UNIT_AURA` event's `removedAuraInstanceIDs` equals the aura instance ID saved in its snapshot, or
+  - its snapshot counts down to 0.
+- **Spell-name lookup removed.** `C_UnitAuras.GetAuraDataBySpellName` found nothing on Forever even out of combat, with every buff up (8 tries, 0 found). It's no longer called anywhere. Status lists it as "not used".
+
+### Changed
+- In combat, the timers come from the snapshots and the `UNIT_AURA` payload (`updateInfo`). Every value is checked with `issecretvalue`, and secrets are never compared.
+  - `removedAuraInstanceIDs`: a matching snapshot ID turns the cell gray and drops the snapshot.
+  - `addedAuras`: an aura whose spell ID or name is readable and matches a buff shows as present. Its time is used if readable; otherwise it shows "?" and its instance ID is kept so a later removal is still seen. Auras that can't be tied to a buff are ignored until combat ends.
+  - `updatedAuraInstanceIDs`: a matching snapshot ID on a time buff means it was refreshed, so the cell shows present with "?" time. Charge buffs keep their estimate.
+  - If `removedAuraInstanceIDs` is secret, that's logged once and the timers use snapshots only (gray at 0).
+- `GetAuraDuration` and `GetAuraApplicationDisplayCount` are only called with the plain instance IDs saved before combat. If either errors in combat, it isn't called again in combat, and the reason is logged once.
+- Each combat logs (once) which presence logic is in use.
+- `/pathpack status`: whether aura access is blocked right now, which `UNIT_AURA` payload fields were readable, secret or absent in combat, how many removals, adds and refreshes were matched, and the presence logic.
+
+### Added
+- **Shift-click to recast** in the buff menu. A plain left-click on a buff icon casts only when that buff is missing. Shift+left-click always casts it, even if it's active.
+  - Secure modifier attributes: `shift-type1`/`shift-spell1`/`shift-unit1` are always set (rank-selected) for players who can be cast on. The plain `type1`/`spell1`/`unit1` are set only while the buff is missing.
+  - Attributes still change only out of combat. In combat, the plain click keeps its last state and shift-click always works.
+  - A name: a plain click casts the first missing buff; a shift-click casts the first buff in column order.
+  - Active icons get a subtle hover highlight while Shift is held (`MODIFIER_STATE_CHANGED`).
+  - Icon and name tooltips describe both actions, and the footer reads "Click: cast if missing · Shift-click: recast".
+- **Dev log (dev builds only)**: the "Copy all" button is now "Select all". WoW can't write to the clipboard, so it focuses the text box, highlights everything (again one frame later, so the click can't steal focus) and shows "Now press Ctrl+C". It also reloads the text first, so lines logged since the window opened (for example `/pathpack status` output) are included. Before, they only appeared after reopening. The footer counts the lines logged since the last refresh.
+
+## [0.3.2]
+
+### Fixed
+- **Group Buffs timers kept no time in combat.** When aura timings came back secret, the cells had nothing to count down from. The engine now keeps an in-memory snapshot per player and buff each time the timing is readable: expiration time, duration, the spell and aura instance that satisfied it, and when it was taken. While timings are secret, the timers count down from that snapshot, colored by the same thresholds. These cells are marked "estimated" with dimmed text and a small corner dot (new theme token `buff.estimated`). A snapshot that reaches 0 shows gray, never a negative time. Leaving combat rescans everything at once, and the real values replace every snapshot. Snapshots are dropped when a player leaves the roster, and they reset on reload.
+- **Presence checks in combat.** Two lookups can tell whether a buff is still there: by the aura's instance ID (`C_UnitAuras.GetAuraDataByAuraInstanceID`, using the ID saved in the snapshot) and by spell name (`GetAuraDataBySpellName`). Each lookup is only trusted after it has been verified this session against a buff a readable scan also found. A buff confirmed gone turns gray right away and its snapshot is dropped. A buff that's confirmed present but has no valid snapshot shows a neutral "?" with a green edge, not "missing". With no verified lookup, the snapshot is used alone, and status says so.
+- A failed aura read no longer makes every buff on that player look missing; they show as unknown.
+- The aura instance ID is no longer compared when it may be secret.
+
+### Added
+- **Charge display**: buff definitions can set `display = "charges"`. This is an optional `RegisterBuffs` field; `API_VERSION` stays at 2.
+  - The cell shows the charge count from the aura's `applications` field (falling back to `charges`).
+  - It's colored by charges left / max charges, with the same tokens and thresholds; 1 of 20 charges is critical. Max is the highest count seen since the buff was last applied. A new aura instance, a higher count or a later expiration counts as a new application, and `maxCharges` is used when it's readable. While max is unknown, the color is neutral.
+  - Time left is still tracked (with snapshots) and shown in the tooltip, and the cell goes gray when it runs out.
+  - In combat, a secret count goes straight to `FontString:SetText` through `C_UnitAuras.GetAuraApplicationDisplayCount` (the way ElvUI shows secret stack counts), or as the raw secret value, so the number stays live. The color stays the last known one, marked estimated. If `SetText` rejects the secret, the last known count is shown, estimated. Which of these happened is logged once and shown in status.
+- Timer cells have a hover tooltip (buff, player, charges and/or time left, estimated or not). It doesn't block dragging the window.
+- The widget path is checked and its result logged once per session (debug lines, and `/pathpack log` in dev builds). The check covers whether `GetAuraDuration` exists, returns nil or fails, whether the client actually set the curve-driven text, and whether the Cooldown fallback can show anything (it needs the `countdownForCooldowns` CVar). When the widget path works, it's preferred over the snapshot. When it doesn't, the snapshot is the combat source.
+- `/pathpack status`:
+  - Engine: the source per buff ("live", "snapshot (estimated)", "widget", "unknown"), the in-combat presence check and its counts, the snapshot count, the `GetAuraDuration` call results, and the outcome for each case where timing was secret.
+  - Timers: the source per buff in the last redraw, the widget path's state and reason, and the Cooldown countdown CVar.
+
+## [0.3.1]
+
+### Fixed
+- `/pp buffs` failed with "FontString:SetText(): Font not set". The buff menu's title, close "x" and hint text were created without a font template and given text before `applyTheme()` set their font. Every FontString now gets its font right after it's created.
+
+### Added
+- `PathPack.Theme:ApplyFont(fontString, token, sizeDelta)` applies a font token. If the token is missing or `SetFont` fails, it falls back to `GameFontHighlightSmall`, then `GameFontNormal`, then `GameFontHighlight`, so a FontString is never left without a font. `PathPack.Theme:EnsureFont(fontString [, fontObject])` keeps a template font and only fills in a missing one. Every FontString in PathPack goes through one of them; the settings window keeps its Blizzard template fonts. `PathPack.Panel.ApplyFont` now calls `Theme:ApplyFont`.
+- `PathPack.SafeCall(fn, ...)` and `PathPack.Protect(fn)` are now public. Errors still go to the default error handler, so popups and BugSack keep working. `API_VERSION` stays at 2.
+- **Dev log (dev builds only, never shipped)**: `/pathpack log` (or `/pp log`) and a "Copy debug log" button in the settings window open a copy window. It holds everything PathPack printed since the last reload (timestamped, color codes stripped, last 2000 lines) and the Lua errors caught in PathPack's handlers, with stacks. A header lists versions, client interface, character, relevant addons and combat/instance state. The text is pre-selected for Ctrl+C. The window has "Copy all", "Clear" and close buttons, and Escape closes it. It lives in `Dev/DevLog.lua` and is stripped by the packager's `@debug@` markers.
+
+### Changed
+- All PathPack chat output, including `/pathpack status` and help lines, now goes through the core's output function. In release builds this still just prints.
+- PathPack's own event handlers, slash commands and timers run through `ns.SafeCall`, so errors can be logged. Errors still reach the default error handler, and nothing else changes.
+
+## [0.3.0]
+
+### Added
+- **Group buff engine** (class-agnostic, `Core/Buffs.lua`). Class packs only describe their buffs with the new `PathPack:RegisterBuffs(moduleId, definitions)`. A definition is active when you know at least one rank of its single-target spell.
+  - Roster: Self first, then Party (party1-4) in a party, or Raid groups 1-8 in a raid, with your own group first. Rebuilt on `GROUP_ROSTER_UPDATE`, `PLAYER_ENTERING_WORLD` and `UNIT_NAME_UPDATE`. Offline and dead players are greyed out and can't be cast on.
+  - Aura scanning on `UNIT_AURA` matches every rank of the single and group versions by spell ID and by name, so a Prayer of Fortitude from another priest counts.
+  - Every aura field is checked for secret values. Secret fields are counted per situation (in or out of combat, instance or open world) and shown in `/pathpack status`. A buff that can't be identified because the aura data is secret is shown as "unknown", never as missing. `C_UnitAuras.GetAuraDataBySpellName` can still prove it's present.
+  - Rank selection: casts the highest rank the target can receive (target level >= rank level - 10). Rank levels come from the client (`GetSpellLevelLearned`) or a verified table in the class pack. A buff with neither always casts its highest rank, and status says so.
+- **Group Buffs: Menu** (General, on by default): `/pathpack buffs` (or `/pp buffs`) opens a themed window with a row per player and an icon per buff. A full-color icon means the buff is missing: click it to cast. A dimmed, gray icon means it's present, and a "?" icon means unknown. Click a name to cast that player's first missing buff. Out-of-range players are faded. Close it with Escape or the x button.
+  - It uses `SecureActionButtonTemplate` buttons. During combat, the layout and click targets are frozen, changes are queued until combat ends, and a small "Updates after combat" note appears. The icons still update in combat. Opening, closing and moving the window wait until combat ends.
+- **Group Buffs: Timers** (General, on by default): a small draggable window with time left per player and buff ("24m", "45s"). Cells are green above 25% left, yellow from 5% to 25%, red below 5%, gray when missing, and neutral ("?") when unknown. It redraws once per second. If the timing is secret, the client's duration object is rendered through curves (color and text). A Cooldown frame countdown is the fallback.
+- **`PathPack.Panel`** (`Core/Panel.lua`): a shared movable panel with a theme-token background and border, left-drag to move, clamped to the screen, and a per-character saved position. The Time To Level window now uses it, with the same behavior and the same saved position.
+- Theme tokens `buff.good`, `buff.warn`, `buff.critical`, `buff.missing` and `buff.unknown`.
+- `/pathpack status` has a "Group Buffs (engine)" section with the active definitions and the spells and ranks they resolved to, the rank-selection method, roster counts, aura fields that came back secret and in what situation, and buff state counts. The menu's status lists the updates queued for after combat.
+
+### Changed
+- `API_VERSION` is now 2 (adds `RegisterBuffs` and `Panel`). Nothing was removed, so packs that require 1 keep working.
+
 ## [0.2.0]
 
 ### Added

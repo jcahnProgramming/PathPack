@@ -7,7 +7,8 @@ local PathPack = {}
 _G.PathPack = PathPack
 
 -- Bump only on breaking changes to the public API. Class packs check `PathPack.API_VERSION >= N`.
-PathPack.API_VERSION = 1
+-- 2 (0.3.0): RegisterBuffs (group buff engine) and PathPack.Panel.
+PathPack.API_VERSION = 2
 
 local getMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
 PathPack.VERSION = (getMetadata and getMetadata(ADDON_NAME, "Version")) or "dev"
@@ -25,11 +26,35 @@ local PREFIX = "|cff4fa3ffPathPack|r"
 ns.chatReady = (IsLoggedIn and IsLoggedIn()) and true or false
 local pendingLines = {}
 
+-- Optional sinks, set only by the dev-build log (PathPack/Dev/DevLog.lua). Release builds don't
+-- ship that file, so both stay nil and output just prints.
+--   ns.logSink(line)            every line PathPack prints
+--   ns.errorSink(message, stack) every error caught by ns.SafeCall
+ns.logSink = nil
+ns.errorSink = nil
+
 local function output(line)
+	if ns.logSink then pcall(ns.logSink, line) end
 	if ns.chatReady then
 		print(line)
 	else
 		pendingLines[#pendingLines + 1] = line
+	end
+end
+
+-- Raw chat line (no prefix) through the same path as Print: used by /pathpack status and help.
+ns.Output = output
+
+-- ns:Diagnose(key, msg [, moduleId]): a one-time-per-session diagnosis line. Printed as a debug
+-- line when debug messages are on; otherwise it still reaches the dev log (dev builds), if loaded.
+local diagnosed = {}
+function ns:Diagnose(key, msg, moduleId)
+	if diagnosed[key] then return end
+	diagnosed[key] = true
+	if ns:IsDebugEnabled() then
+		PathPack:Debug(msg, moduleId)
+	elseif ns.logSink then
+		pcall(ns.logSink, "[PathPack diagnosis] " .. tostring(msg))
 	end
 end
 
@@ -76,12 +101,32 @@ end
 ---------------------------------------------------------------------------
 -- Internal helpers
 ---------------------------------------------------------------------------
+-- Error handler for SafeCall: hands the error to the dev log (if loaded), then forwards it to the
+-- current default error handler from inside the xpcall handler, so the stack is still the error's
+-- stack and normal error popups / BugSack keep working. The global handler is never replaced.
+local function onError(err)
+	if ns.errorSink then
+		local stack = debugstack and debugstack(2) or nil
+		pcall(ns.errorSink, err, stack)
+	end
+	return geterrorhandler()(err)
+end
+
 -- Runs fn(...) and routes any error to the default error handler without breaking the caller.
 function ns.SafeCall(fn, ...)
 	if type(fn) ~= "function" then return true end
 	local n, args = select("#", ...), { ... }
-	return xpcall(function() return fn(unpack(args, 1, n)) end, geterrorhandler())
+	return xpcall(function() return fn(unpack(args, 1, n)) end, onError)
 end
+
+-- ns.Protect(fn) -> a function that runs fn through ns.SafeCall (for SetScript and timers).
+function ns.Protect(fn)
+	return function(...) ns.SafeCall(fn, ...) end
+end
+
+-- Public for class packs (additive, API 2): the core's own protected call and wrapper.
+PathPack.SafeCall = ns.SafeCall
+PathPack.Protect = ns.Protect
 
 -- Tiny event dispatcher for the core files: ns:On(event, handler).
 local eventFrame = CreateFrame("Frame")
@@ -114,6 +159,14 @@ function ns:NotifyChanged()
 	for i = 1, #changeListeners do
 		ns.SafeCall(changeListeners[i])
 	end
+end
+
+-- Extra /pathpack status sections for core subsystems that aren't features (e.g. the buff engine).
+-- fn() returns an array of lines.
+ns.statusSections = {}
+
+function ns:AddStatusSection(title, fn)
+	table.insert(ns.statusSections, { title = title, fn = fn })
 end
 
 -- Chat is ready a moment after the first PLAYER_ENTERING_WORLD; flush queued lines then.

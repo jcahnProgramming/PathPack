@@ -1,6 +1,7 @@
 -- PathPack core: slash commands.
 --   /pathpack            open/close the settings window
 --   /pathpack status     print every module/feature and their debug status
+--   /pathpack buffs      open/close the group buff menu (Group Buffs: Menu feature)
 --   /pathpack reload     ReloadUI()
 --   /pathpack debug      toggle debug messages
 --   /pathpack help       list commands
@@ -18,28 +19,37 @@ ns.reloadSlashActive = false
 local function printStatus()
 	PathPack:Print(("v%s status. Debug messages: %s."):format(tostring(PathPack.VERSION), ns:IsDebugEnabled() and "on" or "off"))
 	if #ns.moduleOrder == 0 then
-		print("  No PathPack modules are loaded.")
+		ns.Output("  No PathPack modules are loaded.")
 		return
 	end
 	for _, moduleId in ipairs(ns.moduleOrder) do
 		local module = ns.modules[moduleId]
 		local available = ns:IsModuleAvailable(module)
-		print(("  |cffffd100%s|r%s"):format(module.name, available and "" or " |cff888888(not available on this character)|r"))
-		if #module.featureOrder == 0 then print("    (no features)") end
+		ns.Output(("  |cffffd100%s|r%s"):format(module.name, available and "" or " |cff888888(not available on this character)|r"))
+		if #module.featureOrder == 0 then ns.Output("    (no features)") end
 		for _, featureId in ipairs(module.featureOrder) do
 			local feature = module.features[featureId]
 			local enabled = PathPack:IsFeatureEnabled(moduleId, featureId)
 			local text = enabled and "|cff40ff40enabled|r" or "|cffff4040disabled|r"
 			if enabled and not feature.active then text = text .. " (not running)" end
-			print(("    %s: %s"):format(feature.name, text))
+			ns.Output(("    %s: %s"):format(feature.name, text))
 			if feature.GetStatus then
 				local ok, lines = pcall(feature.GetStatus, feature.def)
 				if not ok then
-					print("      |cffff4040status error:|r " .. tostring(lines))
+					ns.Output("      |cffff4040status error:|r " .. tostring(lines))
 				elseif type(lines) == "table" then
-					for _, line in ipairs(lines) do print("      " .. tostring(line)) end
+					for _, line in ipairs(lines) do ns.Output("      " .. tostring(line)) end
 				end
 			end
+		end
+	end
+	for _, section in ipairs(ns.statusSections) do
+		ns.Output(("  |cffffd100%s|r"):format(section.title))
+		local ok, lines = pcall(section.fn)
+		if not ok then
+			ns.Output("    |cffff4040status error:|r " .. tostring(lines))
+		elseif type(lines) == "table" then
+			for _, line in ipairs(lines) do ns.Output("    " .. tostring(line)) end
 		end
 	end
 end
@@ -56,19 +66,41 @@ local function handleSlash(msg)
 		PathPack:Print("Debug messages " .. (enabled and "on" or "off") .. ".")
 	elseif cmd == "status" then
 		printStatus()
+	elseif cmd == "buffs" or cmd == "buff" then
+		if type(ns.ToggleBuffMenu) == "function" then
+			ns.ToggleBuffMenu()
+		else
+			PathPack:Print("The group buff menu isn't loaded.")
+		end
+	--@debug@
+	elseif cmd == "log" and ns.DevLog then
+		ns.DevLog.Open()
+	--@end-debug@
 	else
 		PathPack:Print("v" .. tostring(PathPack.VERSION) .. " commands:")
-		print("  /pathpack" .. (ns.shortSlashActive and " (or /pp)" or "") .. " - open the settings window")
-		print("  /pathpack status - show every module and feature, with debug details")
-		print("  /pathpack reload" .. (ns.reloadSlashActive and " (or /rl)" or "") .. " - reload the UI")
-		print("  /pathpack debug - toggle debug messages")
-		if not ns.shortSlashActive then print("  |cff888888/pp is used by another addon, so PathPack doesn't register it.|r") end
-		if not ns.reloadSlashActive then print("  |cff888888/rl is used by another addon, so PathPack doesn't register it.|r") end
+		ns.Output("  /pathpack" .. (ns.shortSlashActive and " (or /pp)" or "") .. " - open the settings window")
+		ns.Output("  /pathpack status - show every module and feature, with debug details")
+		ns.Output("  /pathpack buffs" .. (ns.shortSlashActive and " (or /pp buffs)" or "") .. " - open the group buff menu")
+		ns.Output("  /pathpack reload" .. (ns.reloadSlashActive and " (or /rl)" or "") .. " - reload the UI")
+		ns.Output("  /pathpack debug - toggle debug messages")
+		--@debug@
+		if ns.DevLog then
+			ns.Output("  /pathpack log" .. (ns.shortSlashActive and " (or /pp log)" or "") .. " - copy window with this session's PathPack log (dev build)")
+		end
+		--@end-debug@
+		if not ns.shortSlashActive then ns.Output("  |cff888888/pp is used by another addon, so PathPack doesn't register it.|r") end
+		if not ns.reloadSlashActive then ns.Output("  |cff888888/rl is used by another addon, so PathPack doesn't register it.|r") end
 	end
 end
 
+-- The registered entry point runs the handler through ns.SafeCall, so errors are logged (dev
+-- builds) and still reach the default error handler.
+local function slashEntry(msg)
+	ns.SafeCall(handleSlash, msg)
+end
+
 SLASH_PATHPACK1 = "/pathpack"
-SlashCmdList.PATHPACK = handleSlash
+SlashCmdList.PATHPACK = slashEntry
 
 -- Returns true if any other slash command list entry already uses `command` (e.g. "/pp").
 local function isSlashClaimed(command)
@@ -89,7 +121,7 @@ local function isSlashClaimed(command)
 	end
 	if type(hash_SlashCmdList) == "table" then
 		local owner = hash_SlashCmdList[command:upper()]
-		if owner and owner ~= handleSlash then return true end
+		if owner and owner ~= slashEntry then return true end
 	end
 	return false
 end
@@ -99,12 +131,12 @@ end
 local function registerOptionalCommands()
 	if not isSlashClaimed("/pp") then
 		SLASH_PATHPACK_SHORT1 = "/pp"
-		SlashCmdList.PATHPACK_SHORT = handleSlash
+		SlashCmdList.PATHPACK_SHORT = slashEntry
 		ns.shortSlashActive = true
 	end
 	if not isSlashClaimed("/rl") then
 		SLASH_PATHPACK_RELOAD1 = "/rl"
-		SlashCmdList.PATHPACK_RELOAD = function() ReloadUI() end
+		SlashCmdList.PATHPACK_RELOAD = function() ns.SafeCall(ReloadUI) end
 		ns.reloadSlashActive = true
 	end
 end

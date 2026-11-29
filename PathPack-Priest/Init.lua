@@ -13,7 +13,12 @@ if type(core) ~= "table" or type(core.API_VERSION) ~= "number" or type(core.Regi
 	return
 end
 if core.API_VERSION < REQUIRED_API then
-	print(("|cff4fa3ffPathPack - Priest|r: your PathPack is too old (API %d, need %d). Please update PathPack; Priest features are off until then."):format(core.API_VERSION, REQUIRED_API))
+	local msg = ("your PathPack is too old (API %d, need %d). Please update PathPack; Priest features are off until then."):format(core.API_VERSION, REQUIRED_API)
+	if type(core.Print) == "function" then
+		core:Print(msg, ns.MODULE_ID) -- through the core's output (and its dev log, if present)
+	else
+		print("|cff4fa3ffPathPack - Priest|r: " .. msg)
+	end
 	return
 end
 

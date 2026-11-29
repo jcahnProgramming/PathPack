@@ -2,6 +2,7 @@
 -- Blizzard Settings (AddOns) panel with a button that opens the pop-out.
 local _, ns = ...
 local PathPack = ns.PathPack
+local Theme = PathPack.Theme
 
 local WIDTH = 320
 local PADDING = 16
@@ -47,8 +48,10 @@ local function getHeader(moduleId)
 	header = CreateFrame("Frame", nil, window.content)
 	header:SetSize(WIDTH - PADDING * 2, 20)
 	header.title = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	Theme:EnsureFont(header.title, GameFontNormal)
 	header.title:SetPoint("TOPLEFT", 0, 0)
 	header.note = header:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	Theme:EnsureFont(header.note, GameFontDisableSmall)
 	header.note:SetPoint("LEFT", header.title, "RIGHT", 8, 0)
 	header.line = header:CreateTexture(nil, "ARTWORK")
 	header.line:SetColorTexture(1, 1, 1, 0.15)
@@ -88,6 +91,7 @@ local function getRow(moduleId, featureId)
 	row = CreateFrame("CheckButton", nil, window.content, "UICheckButtonTemplate")
 	row:SetSize(24, 24)
 	row.label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	Theme:EnsureFont(row.label, GameFontHighlight)
 	row.label:SetPoint("LEFT", row, "RIGHT", 4, 1)
 	row.label:SetJustifyH("LEFT")
 	-- Template label (if any) is replaced by ours so both client templates look the same.
@@ -200,6 +204,7 @@ local function createWindow()
 		title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 		title:SetPoint("TOP", 0, -5)
 	end
+	Theme:EnsureFont(title, GameFontHighlight)
 	title:SetText("PathPack")
 
 	f.content = CreateFrame("Frame", nil, f)
@@ -208,12 +213,26 @@ local function createWindow()
 	f.content:SetHeight(1)
 
 	f.empty = f.content:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+	Theme:EnsureFont(f.empty, GameFontDisable)
 	f.empty:SetPoint("TOPLEFT", 0, -4)
 	f.empty:SetText("No PathPack modules are loaded.")
 
 	f.version = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	Theme:EnsureFont(f.version, GameFontDisableSmall)
 	f.version:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 10)
 	f.version:SetText("v" .. tostring(PathPack.VERSION))
+
+	--@debug@
+	-- Dev builds only (stripped by the packager): opens the copyable session log.
+	if ns.DevLog then
+		local logButton = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+		logButton:SetSize(130, 20)
+		logButton:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 10, 6)
+		logButton:SetText("Copy debug log")
+		logButton:SetScript("OnClick", function() ns.DevLog.Open() end)
+		f.logButton = logButton
+	end
+	--@end-debug@
 
 	f:SetScript("OnShow", layout)
 
@@ -250,10 +269,12 @@ local function createOptionsPanel()
 	panel.name = "PathPack"
 
 	local heading = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+	Theme:EnsureFont(heading, GameFontNormalLarge)
 	heading:SetPoint("TOPLEFT", 16, -16)
 	heading:SetText("PathPack")
 
 	local text = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+	Theme:EnsureFont(text, GameFontHighlight)
 	text:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -8)
 	text:SetWidth(520)
 	text:SetJustifyH("LEFT")

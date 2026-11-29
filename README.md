@@ -15,6 +15,20 @@ Players install **PathPack** plus only the class packs they need. Each class pac
 
 New class packs go in new top-level folders named `PathPack-{Class}`.
 
+## Dev-only code (`@debug@` markers)
+
+Some code exists only in dev builds (running straight from this repo) and is stripped by the
+CurseForge / BigWigs packager in release builds. Today that's the PathPack dev log:
+`/pathpack log` and the "Copy debug log" button.
+
+- In a `.toc`, files listed between `#@debug@` and `#@end-debug@` lines are commented out in
+  releases. In dev, those marker lines are ordinary toc comments, so the files load.
+- In Lua, code between `--@debug@` and `--@end-debug@` is turned into a block comment in releases
+  (`--[===[@debug@ ... --@end-debug@]===]`). Don't put `]===]` inside such a block.
+- Dev-only files live in `PathPack/Dev/`. The core must work without them. It only uses dev
+  hooks behind nil checks (`ns.logSink`, `ns.errorSink`, `ns.DevLog`), so with the file absent,
+  output just prints and no button or slash command appears.
+
 ## Local testing
 
 The addon folders are linked into the WoW Forever AddOns folder with **directory junctions**, so edits in

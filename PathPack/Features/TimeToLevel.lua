@@ -307,23 +307,6 @@ end
 ---------------------------------------------------------------------------
 -- Window
 ---------------------------------------------------------------------------
-local function savePosition(frame)
-	local state = ns:GetFrameState(FEATURE_ID)
-	if not state then return end
-	local point, _, relativePoint, x, y = frame:GetPoint(1)
-	state.point, state.relativePoint, state.x, state.y = point, relativePoint, x, y
-end
-
-local function restorePosition(frame)
-	frame:ClearAllPoints()
-	local state = ns:GetFrameState(FEATURE_ID)
-	if state and state.point then
-		frame:SetPoint(state.point, UIParent, state.relativePoint or state.point, state.x or 0, state.y or 0)
-	else
-		frame:SetPoint(DEFAULT_POINT[1], UIParent, DEFAULT_POINT[2], DEFAULT_POINT[3], DEFAULT_POINT[4])
-	end
-end
-
 local function render()
 	if not window then return end
 	local text = window.text
@@ -335,15 +318,8 @@ end
 
 local function applyTheme()
 	if not window then return end
-	window.bg:SetColorTexture(Theme:Get("panel.background"))
-	for _, edge in ipairs(window.edges) do
-		edge:SetColorTexture(Theme:Get("panel.border"))
-	end
-	local file, size, flags = Theme:Get("font.primary")
-	local ok = file and pcall(window.text.SetFont, window.text, file, size, flags)
-	if not ok or not window.text:GetFont() then
-		window.text:SetFontObject(GameFontHighlight)
-	end
+	window:ApplyTheme()
+	Theme:ApplyFont(window.text, "font.primary")
 	window.text:SetTextColor(Theme:Get("text.primary"))
 	render()
 end
@@ -401,39 +377,18 @@ local function refreshTooltip()
 end
 
 local function createWindow()
-	local f = CreateFrame("Frame", "PathPackTimeToLevelFrame", UIParent)
-	f:SetFrameStrata("MEDIUM")
-	f:SetClampedToScreen(true)
-	f:SetMovable(true)
-	f:EnableMouse(true)
-	f:RegisterForDrag("LeftButton")
-	f:SetScript("OnDragStart", function(self)
-		self:StartMoving()
-	end)
-	f:SetScript("OnDragStop", function(self)
-		self:StopMovingOrSizing()
-		if self.SetUserPlaced then self:SetUserPlaced(false) end -- our saved variable owns the position
-		savePosition(self)
-	end)
+	-- Background, border, drag, clamp and saved position come from the shared Panel helper.
+	local f = ns.Panel:Create({
+		key = FEATURE_ID,
+		name = "PathPackTimeToLevelFrame",
+		defaultPoint = DEFAULT_POINT,
+		strata = "MEDIUM",
+	})
 	f:SetScript("OnEnter", fillTooltip)
 	f:SetScript("OnLeave", function() GameTooltip:Hide() end)
-	f:Hide()
-
-	f.bg = f:CreateTexture(nil, "BACKGROUND")
-	f.bg:SetAllPoints(f)
-
-	-- Thin border: four 1px lines along the inside edges.
-	local top = f:CreateTexture(nil, "BORDER")
-	top:SetPoint("TOPLEFT"); top:SetPoint("TOPRIGHT"); top:SetHeight(1)
-	local bottom = f:CreateTexture(nil, "BORDER")
-	bottom:SetPoint("BOTTOMLEFT"); bottom:SetPoint("BOTTOMRIGHT"); bottom:SetHeight(1)
-	local left = f:CreateTexture(nil, "BORDER")
-	left:SetPoint("TOPLEFT"); left:SetPoint("BOTTOMLEFT"); left:SetWidth(1)
-	local right = f:CreateTexture(nil, "BORDER")
-	right:SetPoint("TOPRIGHT"); right:SetPoint("BOTTOMRIGHT"); right:SetWidth(1)
-	f.edges = { top, bottom, left, right }
 
 	f.text = f:CreateFontString(nil, "OVERLAY")
+	Theme:ApplyFont(f.text, "font.primary") -- a FontString needs a font before any SetText
 	f.text:SetPoint("CENTER", f, "CENTER", 0, 0)
 	f.text:SetJustifyH("CENTER")
 
@@ -490,7 +445,7 @@ end
 ---------------------------------------------------------------------------
 -- Events
 ---------------------------------------------------------------------------
-eventFrame:SetScript("OnEvent", function(_, event, unit)
+eventFrame:SetScript("OnEvent", ns.Protect(function(_, event, unit)
 	if not running then return end
 	if event == "PLAYER_XP_UPDATE" then
 		if unit and unit ~= "player" then return end
@@ -511,7 +466,7 @@ eventFrame:SetScript("OnEvent", function(_, event, unit)
 	elseif event == "UPDATE_EXHAUSTION" then
 		refreshTooltip()
 	end
-end)
+end))
 
 Theme:OnChanged(function()
 	if window then applyTheme() end
@@ -570,7 +525,7 @@ local function onEnable()
 	running = true
 	resetSession()
 	if not window then window = createWindow() end
-	restorePosition(window)
+	window:RestorePosition()
 	applyTheme()
 
 	for _, event in ipairs(EVENTS) do

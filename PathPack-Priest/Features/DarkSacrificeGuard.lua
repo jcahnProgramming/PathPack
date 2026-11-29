@@ -30,6 +30,10 @@ if not ns.ok then return end
 local PathPack = ns.PathPack
 local IsSecret = PathPack.IsSecret
 
+-- Runs handlers through the core's protected call (errors are logged in dev builds and still reach
+-- the default error handler). Cores older than 0.3.1 have no Protect: handlers run unwrapped.
+local protect = PathPack.Protect or function(fn) return fn end
+
 local MODULE_ID = ns.MODULE_ID
 local FEATURE_ID = "darkSacrificeGuard"
 local SPELL_ID = 1277326            -- Dark Sacrifice on WoW Forever
@@ -722,7 +726,7 @@ end
 requestRefresh = function()
 	if not active or refreshPending then return end
 	refreshPending = true
-	C_Timer.After(0, refresh)
+	C_Timer.After(0, protect(refresh))
 end
 
 -- Starts watching any source that has become available (e.g. ElvUI loaded after us).
@@ -840,7 +844,7 @@ end
 local HEALTH_EVENTS = {}
 for _, event in ipairs(UNIT_EVENTS) do HEALTH_EVENTS[event] = true end
 
-eventFrame:SetScript("OnEvent", function(_, event, arg1)
+eventFrame:SetScript("OnEvent", protect(function(_, event, arg1)
 	if not active then return end
 	if HEALTH_EVENTS[event] then
 		updateHealth()
@@ -860,7 +864,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1)
 		end
 	end
 	requestRefresh()
-end)
+end))
 
 local function OnEnable()
 	active = true
@@ -875,7 +879,7 @@ local function OnEnable()
 	rescanSpell()
 	refresh()
 	if not reported then
-		C_Timer.After(REPORT_TIMEOUT, function() tryReport(true) end)
+		C_Timer.After(REPORT_TIMEOUT, protect(function() tryReport(true) end))
 	end
 end
 

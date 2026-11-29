@@ -31,6 +31,13 @@ local DEFAULTS = {
 	["text.primary"]     = { kind = "color", value = { 1, 1, 1, 1 } },
 	["text.secondary"]   = { kind = "color", value = { 0.75, 0.75, 0.75, 1 } },
 	["font.primary"]     = { kind = "font",  value = defaultFont() },
+	-- Group buff timers: cell color by remaining fraction (remaining / duration).
+	["buff.good"]        = { kind = "color", value = { 0.20, 0.75, 0.25, 0.85 } }, -- more than 25% left
+	["buff.warn"]        = { kind = "color", value = { 0.90, 0.75, 0.15, 0.85 } }, -- 5% to 25% left
+	["buff.critical"]    = { kind = "color", value = { 0.85, 0.20, 0.20, 0.90 } }, -- less than 5% left
+	["buff.missing"]     = { kind = "color", value = { 0.35, 0.35, 0.35, 0.60 } }, -- doesn't have the buff
+	["buff.unknown"]     = { kind = "color", value = { 0.25, 0.30, 0.40, 0.60 } }, -- state hidden (secret)
+	["buff.estimated"]   = { kind = "color", value = { 0.82, 0.82, 0.82, 0.80 } }, -- snapshot-driven time: dimmed text + corner dot
 }
 
 local overrides = {}   -- [token] = value table set by a theme
@@ -123,6 +130,55 @@ function Theme:Reset(token)
 		overrides = {}
 	end
 	notify()
+end
+
+---------------------------------------------------------------------------
+-- Fonts. A FontString created without a font template has no font, and SetText on it errors
+-- ("Font not set"). Every PathPack FontString goes through one of these right after creation.
+---------------------------------------------------------------------------
+local FALLBACK_FONT_OBJECTS = { "GameFontHighlightSmall", "GameFontNormal", "GameFontHighlight" }
+
+local function hasFont(fontString)
+	local ok, file = pcall(fontString.GetFont, fontString)
+	return ok and file ~= nil
+end
+
+-- Sets a safe built-in font object. Returns true if the FontString now has a font.
+local function applyFallback(fontString, preferred)
+	local candidates = { preferred }
+	for _, name in ipairs(FALLBACK_FONT_OBJECTS) do candidates[#candidates + 1] = name end
+	for _, name in ipairs(candidates) do
+		local object = type(name) == "string" and _G[name] or name
+		if type(object) == "table" and pcall(fontString.SetFontObject, fontString, object) and hasFont(fontString) then
+			return true
+		end
+	end
+	local file = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
+	pcall(fontString.SetFont, fontString, file, 12, "")
+	return hasFont(fontString)
+end
+
+-- Theme:ApplyFont(fontString, token, sizeDelta) applies a font token (default "font.primary").
+-- sizeDelta (optional) is added to the token's size. If the token is missing or SetFont fails,
+-- a safe font object is used, so the FontString is never left without a font. Works on EditBoxes too.
+function Theme:ApplyFont(fontString, token, sizeDelta)
+	if not fontString then return false end
+	token = token or "font.primary"
+	if Theme:GetKind(token) == "font" then
+		local file, size, flags = Theme:Get(token)
+		if type(size) == "number" and type(sizeDelta) == "number" then size = math.max(6, size + sizeDelta) end
+		local ok, result = pcall(fontString.SetFont, fontString, file, size, flags)
+		if ok and result ~= false and hasFont(fontString) then return true end
+	end
+	return applyFallback(fontString)
+end
+
+-- Theme:EnsureFont(fontString [, fontObject]) keeps a FontString's current font (e.g. from a
+-- Blizzard template) and only sets a safe font object when it has none.
+function Theme:EnsureFont(fontString, fontObject)
+	if not fontString then return false end
+	if hasFont(fontString) then return true end
+	return applyFallback(fontString, fontObject)
 end
 
 -- Theme:OnChanged(fn) calls fn() whenever a token value changes.

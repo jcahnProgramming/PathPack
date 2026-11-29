@@ -3,6 +3,37 @@
 All notable changes to PathPack - Priest are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.3.3]
+
+### Changed
+- Version bump to match PathPack 0.3.3, which stops aura reads in combat and fixes buffs being falsely grayed out mid-fight. It also adds shift-click recasting in the buff menu. There are no functional changes in this pack.
+
+## [0.3.2]
+
+### Changed
+- **Inner Fire** now uses `display = "charges"`: its timer cell shows the charges left, colored by charges left / max, and the time left is in the cell's tooltip. Requires PathPack 0.3.2; older cores show time as before.
+- PathPack 0.3.2 also keeps the Priest buff timers counting in combat (estimated from the last real value).
+
+## [0.3.1]
+
+### Changed
+- Dark Sacrifice Guard's event handler and timers run through PathPack's protected call when the core provides it (PathPack 0.3.1+). Errors are captured by the dev log in dev builds and still reach the default error handler. Behavior is unchanged.
+- The "PathPack is too old" warning goes through PathPack's output when possible, so the dev log (dev builds only) captures it.
+
+## [0.3.0]
+
+### Added
+- **Group buffs**: registers the Priest buffs with the PathPack buff engine (needs PathPack API 2; prints a clear message and skips only the buffs on an older core). They appear in the PathPack buff menu (`/pathpack buffs`) and timer window:
+  - Power Word: Fortitude (Prayer of Fortitude counts as present), with rank selection by target level
+  - Divine Spirit (talent; Prayer of Spirit counts)
+  - Shadow Protection (Prayer of Shadow Protection counts), with rank selection by target level
+  - Inner Fire (Self row only)
+  - Fear Ward (only if you know it)
+  - Only buffs you know are shown. Spell IDs come from ElvUI's Forever aura lists and RXPGuides' Forever trainer data. Rank levels for Fortitude and Shadow Protection come from the RXPGuides trainer data.
+
+### Changed
+- Dark Sacrifice Guard is unchanged. It still needs only PathPack API 1.
+
 ## [0.2.0]
 
 ### Changed

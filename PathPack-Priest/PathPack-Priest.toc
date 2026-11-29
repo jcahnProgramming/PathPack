@@ -2,8 +2,9 @@
 ## Title: PathPack - Priest
 ## Notes: Small quality-of-life fixes for priests. Requires PathPack.
 ## Author: Path
-## Version: 0.2.0
+## Version: 0.3.3
 ## RequiredDeps: PathPack
 
 Init.lua
 Features\DarkSacrificeGuard.lua
+Buffs.lua

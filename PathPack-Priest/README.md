@@ -9,6 +9,23 @@ The Priest section only works on priest characters. On other classes it is greye
 
 ## Features
 
+### Group buffs (needs PathPack 0.3.0 or newer)
+
+PathPack - Priest gives PathPack's buff menu (`/pathpack buffs`) and buff timer window these
+buffs. Only the ones you know show up:
+
+| Buff | Counts as present | Notes |
+| --- | --- | --- |
+| Power Word: Fortitude | Power Word: Fortitude or Prayer of Fortitude | Casts the highest rank the target can receive |
+| Divine Spirit | Divine Spirit or Prayer of Spirit | Talent. Always the highest rank, unless the game reports rank levels |
+| Shadow Protection | Shadow Protection or Prayer of Shadow Protection | Casts the highest rank the target can receive |
+| Inner Fire | Inner Fire | Self row only. The timer shows charges left (hover for time left) |
+| Fear Ward | Fear Ward | Only if your priest knows it (Dwarf) |
+
+The menu casts the single-target versions. The Prayer spells are recognized on players but not
+cast yet. The spell IDs were checked against WoW Forever data shipped with ElvUI and RXPGuides.
+Turn the menu and the timers on or off in the **General** section of `/pathpack`.
+
 ### Dark Sacrifice Guard (on by default)
 
 Dark Sacrifice is the Undead priest racial: instant cast, it drains your health over 15 seconds and
