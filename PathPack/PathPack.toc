@@ -1,12 +1,16 @@
 ## Interface: 16001
 ## Title: PathPack
-## Notes: Shared core for PathPack class packs: settings window, saved state and feature toggles.
+## Notes: Shared core for PathPack class packs (settings window, saved state, feature toggles) plus General features such as Time To Level.
 ## Author: Path
-## Version: 0.1.3
+## Version: 0.2.0
 ## SavedVariablesPerCharacter: PathPackCharDB
 
 Core\API.lua
 Core\DB.lua
+Core\Theme.lua
 Core\Registry.lua
 Core\SettingsUI.lua
 Core\Slash.lua
+Core\General.lua
+
+Features\TimeToLevel.lua

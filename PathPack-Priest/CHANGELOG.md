@@ -3,6 +3,11 @@
 All notable changes to PathPack - Priest are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.2.0]
+
+### Changed
+- Version bump to match PathPack 0.2.0. There are no functional changes; Dark Sacrifice Guard is unchanged.
+
 ## [0.1.3]
 
 ### Added

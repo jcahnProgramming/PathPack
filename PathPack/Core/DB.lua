@@ -4,6 +4,7 @@
 --   {
 --     modules = { [moduleId] = { [featureId] = true|false } },
 --     window  = { point, relativePoint, x, y },   -- settings window position
+--     frames  = { [key] = { point, relativePoint, x, y } },  -- positions of feature windows
 --     debug   = true|false|nil,                    -- nil means default (on in 0.x)
 --   }
 --
@@ -18,6 +19,7 @@ local function ensureDB()
 	if type(PathPackCharDB) ~= "table" then PathPackCharDB = {} end
 	if type(PathPackCharDB.modules) ~= "table" then PathPackCharDB.modules = {} end
 	if type(PathPackCharDB.window) ~= "table" then PathPackCharDB.window = {} end
+	if type(PathPackCharDB.frames) ~= "table" then PathPackCharDB.frames = {} end
 	return PathPackCharDB
 end
 
@@ -47,6 +49,15 @@ end
 function ns:GetWindowState()
 	if not ns.dbLoaded then return nil end
 	return ensureDB().window
+end
+
+-- Position table for a feature window (e.g. "timeToLevel"), created on first use.
+-- Returns nil before SavedVariables are loaded.
+function ns:GetFrameState(key)
+	if not ns.dbLoaded then return nil end
+	local frames = ensureDB().frames
+	if type(frames[key]) ~= "table" then frames[key] = {} end
+	return frames[key]
 end
 
 -- Debug defaults to on for pre-release (0.x) and dev builds, off from 1.0 on.

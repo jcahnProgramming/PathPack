@@ -3,6 +3,23 @@
 All notable changes to PathPack (core) are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.2.0]
+
+### Added
+- **General module**: PathPack registers its own class-agnostic module, "General". Its features live in `PathPack/Features/`, one file per feature. The settings window shows the General section above the class sections.
+- **Time To Level** (General, on by default): a small window showing "TTL: 1h 23m".
+  - Drag it with the left mouse button; it stays on screen and its position is saved per character.
+  - Hover it for smoothed XP/hour, XP remaining, % of level and rested XP.
+  - Hidden at max level, when XP gain is turned off, and when the feature is disabled.
+  - The rate is a time-weighted moving average with a 10 minute half-life. It is session-only and resets on login or reload.
+  - The text is redrawn every 5 seconds and counts down smoothly between XP gains. It shows "--" until there are 2 XP gains and 60 seconds of tracking.
+  - Level-ups add the old level's leftover XP, so no XP is lost or counted as negative.
+  - Every XP read is checked for secret values. A secret read shows "--" and is reported in `/pathpack status`.
+- **Theme tokens**: `PathPack.Theme:Get(token)` returns colors as r, g, b, a and fonts as file, size, flags. The defaults are `panel.background`, `panel.border`, `text.primary`, `text.secondary` and `font.primary`. `Theme:Set`, `Theme:Apply` and `Theme:Reset` override them, and `Theme:OnChanged` lets windows re-apply a new theme. The Time To Level window reads every color and font from these tokens.
+- Saved variables: `PathPackCharDB.frames[key]` stores the positions of feature windows.
+
+The API change is additive, so `API_VERSION` stays at 1.
+
 ## [0.1.3]
 
 ### Changed
