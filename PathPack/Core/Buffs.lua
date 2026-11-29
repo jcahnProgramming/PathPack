@@ -26,6 +26,13 @@
 --     name: GetAuraDataBySpellName found nothing on Forever even with the buffs up.)
 --   * Timing (duration/expirationTime secret): the entry keeps the client's duration object from
 --     C_UnitAuras.GetAuraDuration, and the timer window renders it through widgets and curves.
+--     Out of combat only (0.4.0): GetAuraDuration is never called from PLAYER_REGEN_DISABLED until
+--     PLAYER_REGEN_ENABLED (or during lockdown); on Forever it errors there ("Auras cannot be
+--     accessed when secret while tainted").
+--
+-- Per-buff switches (0.4.0): every registered definition is also a feature of its module
+-- (id "buff_" .. def.id, category "class", default on), shown in the settings tree under the class.
+-- A definition whose switch is off is inactive: no menu icon, no timer column.
 local _, ns = ...
 local PathPack = ns.PathPack
 local IsSecret = PathPack.IsSecret
@@ -71,6 +78,7 @@ local reportedSecret = {}
 
 local eventFrame = CreateFrame("Frame")
 local ticker
+local combatFlag = false   -- PLAYER_REGEN_DISABLED .. PLAYER_REGEN_ENABLED (lockdown starts a moment later)
 local dropSnapshotsOutsideRoster -- defined with the snapshot code below
 local rosterUnitsFor -- defined with the events below
 
@@ -238,7 +246,9 @@ function PathPack:RegisterBuffs(moduleId, list)
 			key = key,
 			id = def.id,
 			moduleId = moduleId,
+			featureId = "buff_" .. def.id,
 			displayName = type(def.displayName) == "string" and def.displayName or def.id,
+			shortName = type(def.shortName) == "string" and def.shortName or nil,
 			single = def.single,
 			group = def.group or {},
 			auraNames = def.auraNames or {},
@@ -261,11 +271,38 @@ function PathPack:RegisterBuffs(moduleId, list)
 		}
 		registeredKeys[key] = normalized
 		registered[#registered + 1] = normalized
+		Buffs:RegisterSwitch(normalized, module)
 	end
 	defsResolved = false
 	if running then Buffs:RefreshDefinitions() end
 	ns:NotifyChanged()
 	return #list
+end
+
+---------------------------------------------------------------------------
+-- Per-buff switches: one feature per definition (category "class", group = module name)
+---------------------------------------------------------------------------
+local function onSwitchChanged()
+	defsResolved = false
+	if running then Buffs:RefreshDefinitions() end
+end
+
+function Buffs:RegisterSwitch(def, module)
+	if module.features[def.featureId] then return end
+	PathPack:RegisterFeature(def.moduleId, {
+		id = def.featureId,
+		name = def.displayName,
+		navName = def.shortName,
+		description = ("Include %s in the Group Buffs menu and timer grid."):format(def.displayName),
+		defaultEnabled = true,
+		category = "class",
+		group = module.name,
+		OnEnable = onSwitchChanged,
+		OnDisable = onSwitchChanged,
+		GetStatus = function()
+			return { "Buff engine: " .. tostring(def.reason) }
+		end,
+	})
 end
 
 ---------------------------------------------------------------------------
@@ -347,6 +384,10 @@ local function resolveDefinition(def)
 			def.reason = "class " .. def.class .. " only"
 			return
 		end
+	end
+	if not PathPack:IsFeatureEnabled(def.moduleId, def.featureId) then
+		def.reason = "turned off in /pathpack (" .. (def.shortName or def.displayName) .. ")"
+		return
 	end
 	if def.condition then
 		local ok, result = pcall(def.condition, def.source)
@@ -692,7 +733,12 @@ local function getDurationObject(unit, instanceID, instanceSecret)
 		return nil
 	end
 	if not instanceSecret and instanceID == nil then return nil end
-	if widgetDiag.blockedInCombat and InCombatLockdown and InCombatLockdown() then return nil end
+	-- Never in combat (0.4.0): it errors on Forever ("Auras cannot be accessed when secret while
+	-- tainted"). Skipped from PLAYER_REGEN_DISABLED until PLAYER_REGEN_ENABLED, and during lockdown.
+	if combatFlag or (InCombatLockdown and InCombatLockdown()) then
+		widgetDiag.skippedInCombat = (widgetDiag.skippedInCombat or 0) + 1
+		return nil
+	end
 	widgetDiag.calls = widgetDiag.calls + 1
 	if instanceSecret then widgetDiag.secretID = widgetDiag.secretID + 1 end
 	local ok, object = pcall(C_UnitAuras.GetAuraDuration, unit, instanceID)
@@ -910,7 +956,6 @@ local readErrorAt          -- GetTime() of the last aura read error; cleared whe
 local combatMarks = {}     -- [memberKey] = { [def.key] = "removed" | "updated" | "added" }
 local payloadStats = { events = 0, nilInfo = 0, removals = 0, adds = 0, refreshes = 0, fields = {} }
 local combatCount = 0
-local combatFlag = false   -- PLAYER_REGEN_DISABLED .. PLAYER_REGEN_ENABLED (lockdown starts a moment later)
 
 local function auraAccessBlocked()
 	if combatFlag then return true end
@@ -918,6 +963,12 @@ local function auraAccessBlocked()
 	return readErrorAt ~= nil and (GetTime() - readErrorAt) < READ_RETRY
 end
 Buffs.AuraAccessBlocked = auraAccessBlocked
+
+-- True from PLAYER_REGEN_DISABLED until PLAYER_REGEN_ENABLED, or during lockdown. The widget path
+-- (duration objects) is only used when this is false.
+function Buffs.InCombat()
+	return (combatFlag or (InCombatLockdown and InCombatLockdown())) and true or false
+end
 
 local function recordPayload(field, status)
 	local f = payloadStats.fields[field]
@@ -1313,11 +1364,14 @@ end
 function Buffs:GetWidgetDiagnosis()
 	local d = widgetDiag
 	if d.apiMissing then return "C_UnitAuras.GetAuraDuration doesn't exist on this client" end
-	if d.calls == 0 then return "GetAuraDuration not needed yet (no secret timing seen)" end
+	if d.calls == 0 then
+		return ("GetAuraDuration not needed yet out of combat (never called in combat: %d skipped)"):format(d.skippedInCombat or 0)
+	end
 	local text = ("GetAuraDuration: %d calls, %d objects, %d nil, %d errors, %d with a secret instance ID"):format(
 		d.calls, d.objects, d.nils, d.errors, d.secretID)
 	if d.lastError then text = text .. "; last error: " .. d.lastError end
 	if d.blockedInCombat then text = text .. "; disabled in combat (blocked)" end
+	text = text .. ("; never called in combat (%d skipped)"):format(d.skippedInCombat or 0)
 	return text
 end
 

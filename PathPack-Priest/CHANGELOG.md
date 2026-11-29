@@ -3,6 +3,13 @@
 All notable changes to PathPack - Priest are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.4.0]
+
+### Changed
+- **Dark Sacrifice Guard** is listed under **Race → Undead** in the new PathPack 0.4.0 settings window, since it's an Undead racial. It's still part of this pack and still priest-only, and its saved on/off state is kept. New description: "Grays out Dark Sacrifice when casting it would kill you. Visual only; it can't block the cast."
+- The five Priest buffs (Fortitude, Divine Spirit, Shadow Protection, Inner Fire, Fear Ward) each get an on/off switch under **Class → Priest**. A switched-off buff disappears from the Group Buffs menu and timer grid. Each definition has a `shortName` for its label in the tree.
+- Works with older PathPack cores too: they ignore the new fields.
+
 ## [0.3.3]
 
 ### Changed

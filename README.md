@@ -5,12 +5,14 @@ addon and its own CurseForge project:
 
 | Folder | Addon | Role |
 | --- | --- | --- |
-| [PathPack/](PathPack/) | PathPack | Shared core: public API, feature registry, saved settings, settings window, slash commands. No class-specific code. |
+| [PathPack/](PathPack/) | PathPack | Shared core: public API, feature registry, saved settings, settings window, theme presets, minimap button, slash commands. No class-specific code. Embeds LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0 and LibSharedMedia-3.0 in `PathPack/Libs` (see [Libs/LICENSES.md](PathPack/Libs/LICENSES.md)). |
 | [PathPack-Priest/](PathPack-Priest/) | PathPack - Priest | Priest class pack. Depends on PathPack. |
 
 Players install **PathPack** plus only the class packs they need. Each class pack declares
 `## RequiredDeps: PathPack`, registers a module with `PathPack:RegisterModule`, and adds its fixes with
-`PathPack:RegisterFeature`. The core owns all saved state (`PathPackCharDB`). See
+`PathPack:RegisterFeature` (with an optional `category`/`group` that places it under General, Race or
+Class in the settings window). The core owns all saved state (`PathPackCharDB` per character,
+`PathPackDB` account-wide). See
 [PathPack/README.md](PathPack/README.md#building-a-class-pack) for the class pack API.
 
 New class packs go in new top-level folders named `PathPack-{Class}`.
@@ -19,7 +21,8 @@ New class packs go in new top-level folders named `PathPack-{Class}`.
 
 Some code exists only in dev builds (running straight from this repo) and is stripped by the
 CurseForge / BigWigs packager in release builds. Today that's the PathPack dev log:
-`/pathpack log` and the "Copy debug log" button.
+`/pathpack log`, the "Copy debug log" button in the settings footer, and the dev log's row on the
+settings Windows page.
 
 - In a `.toc`, files listed between `#@debug@` and `#@end-debug@` lines are commented out in
   releases. In dev, those marker lines are ordinary toc comments, so the files load.

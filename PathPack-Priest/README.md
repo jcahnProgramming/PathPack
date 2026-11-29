@@ -5,7 +5,9 @@ Small quality-of-life fixes for priests on WoW Forever. Part of the PathPack fam
 **Requires [PathPack](../PathPack/README.md).** Install both. Open the settings with `/pathpack` (or `/pp`).
 Each feature can be switched on or off there, and the change takes effect immediately.
 
-The Priest section only works on priest characters. On other classes it is greyed out and nothing runs.
+In the settings window, the Priest buffs are under **Class → Priest** and Dark Sacrifice Guard is under
+**Race → Undead** (it's an Undead racial). Everything in this pack only works on priest characters. On
+other classes the Priest group is greyed out as "Not available on this character" and nothing runs.
 
 ## Features
 
@@ -24,9 +26,12 @@ buffs. Only the ones you know show up:
 
 The menu casts the single-target versions. The Prayer spells are recognized on players but not
 cast yet. The spell IDs were checked against WoW Forever data shipped with ElvUI and RXPGuides.
-Turn the menu and the timers on or off in the **General** section of `/pathpack`.
+Turn the menu and the timer grid on or off on the **General → Group Buffs** page of `/pathpack`.
+Each buff also has its own switch under **Class → Priest** (Fortitude, Divine Spirit, Shadow
+Protection, Inner Fire, Fear Ward; all on by default). A switched-off buff disappears from the menu
+and the timer grid.
 
-### Dark Sacrifice Guard (on by default)
+### Dark Sacrifice Guard (on by default; settings: Race → Undead)
 
 Dark Sacrifice is the Undead priest racial: instant cast, it drains your health over 15 seconds and
 restores mana. Casting it at low health can kill you.
@@ -45,7 +50,7 @@ are above the drain amount.
 - The drain amount is read from the spell's tooltip at runtime, so every rank works. Only flat amounts
   (like "1,010 of your own Health") are supported, not percentages.
 - The spell is found by its WoW Forever spell ID, so it works in every client language.
-- Visual reminder only. It can't block the cast.
+- Visual only. It can't block the cast.
 - Supported action bars:
   - Blizzard default bars
   - ElvUI, including ElvUI bars skinned with Masque

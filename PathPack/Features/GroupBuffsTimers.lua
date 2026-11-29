@@ -30,6 +30,12 @@
 -- the text, or the Cooldown countdown CVar must be on); when it works it is preferred over the
 -- snapshot, when it fails the reason is logged once per session and the snapshot is used.
 --
+-- 0.4.0: the widget path is only used out of combat (Buffs.InCombat() false); in combat the
+-- engine has no duration objects (GetAuraDuration is never called there) and cells use snapshots.
+-- This is the "Show timer grid" switch on the Group Buffs settings page (a child feature of
+-- groupBuffsMenu: it only runs while Group Buffs is enabled). Hover tooltips follow the window's
+-- Tooltips switch on the settings Windows page.
+--
 -- The countdown is redrawn by a 1 second ticker only (never more often).
 local _, ns = ...
 local PathPack = ns.PathPack
@@ -125,6 +131,7 @@ end
 local function cellOnEnter(self)
 	local unit, def = self.unit, self.def
 	if not (unit and def) then return end
+	if not (window and window:TooltipsEnabled()) then return end
 	local entry = Buffs:GetEntry(unit, def)
 	local member = Buffs:GetMember(unit)
 	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -469,6 +476,11 @@ local function renderCharges(cell, unit, def, entry)
 	return true
 end
 
+-- Duration objects are only evaluated out of combat (0.4.0).
+local function widgetAllowed()
+	return not (Buffs.InCombat and Buffs.InCombat())
+end
+
 local function renderCell(cell, unit, def)
 	local entry = Buffs:GetEntry(unit, def)
 	local member = Buffs:GetMember(unit)
@@ -494,7 +506,7 @@ local function renderCell(cell, unit, def)
 		count("permanent", def, entry.estimated and "snapshot (estimated)" or "live")
 	elseif entry.timing == "estimated" then
 		local remaining = entry.expiration - GetTime()
-		if entry.durationObject and widget.state ~= "failed" and renderWidget(cell, entry.durationObject) then
+		if entry.durationObject and widgetAllowed() and widget.state ~= "failed" and renderWidget(cell, entry.durationObject) then
 			count("widget (preferred over snapshot)", def, "widget")
 		elseif remaining <= 0 then
 			-- Snapshot ran out in combat: expired, never negative. The engine rescans to confirm.
@@ -506,7 +518,7 @@ local function renderCell(cell, unit, def)
 			setEstimated(cell, true)
 			count("snapshot (estimated)", def, "snapshot (estimated)")
 		end
-	elseif entry.durationObject and renderWidget(cell, entry.durationObject) then
+	elseif entry.durationObject and widgetAllowed() and renderWidget(cell, entry.durationObject) then
 		count("widget", def, "widget")
 	else
 		renderPresentUnknown(cell)
@@ -633,6 +645,7 @@ local function legendLine(token, text)
 end
 
 local function fillTooltip(owner)
+	if not owner:TooltipsEnabled() then return end
 	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
 	local pr, pg, pb = Theme:Get("text.primary")
 	local sr, sg, sb = Theme:Get("text.secondary")
@@ -728,7 +741,7 @@ local function getStatus()
 	end
 	table.sort(defsParts)
 	add("Source per buff (last redraw): %s", #defsParts > 0 and table.concat(defsParts, "; ") or "nothing drawn yet")
-	add("Widget path: %s (%s)", widget.state, widget.reason)
+	add("Widget path: %s (%s); out of combat only%s", widget.state, widget.reason, widgetAllowed() and "" or " (in combat now: snapshots)")
 	add("Widget path (engine): %s", Buffs:GetWidgetDiagnosis())
 	local numbers = countdownNumbersOn()
 	add("Cooldown countdown numbers (CVar countdownForCooldowns): %s", numbers == nil and "unknown" or (numbers and "on" or "off"))
@@ -780,8 +793,25 @@ PathPack:RegisterFeature(MODULE_ID, {
 	id = FEATURE_ID,
 	name = "Group Buffs: Timers",
 	description = "A small movable window with one row per group member and how long each of your class's buffs has left (for example 24m or 45s): green, yellow under 25%, red under 5%, gray when missing, ? when the game hides it. Shown when one of your class packs provides buffs you know.",
+	parent = "groupBuffsMenu",       -- a switch on the Group Buffs page; runs only while Group Buffs is on
+	optionLabel = "Show timer grid",
+	optionSub = "Green > 25% \194\183 yellow 5\226\128\14725% \194\183 red < 5%",
 	defaultEnabled = true,
 	OnEnable = onEnable,
 	OnDisable = onDisable,
 	GetStatus = getStatus,
+})
+
+ns.Panel:Describe(FEATURE_ID, {
+	title = "Group Buffs timers",
+	order = 40,
+	isShown = function()
+		return PathPack:IsFeatureEnabled(MODULE_ID, FEATURE_ID) and PathPack:IsFeatureEnabled(MODULE_ID, "groupBuffsMenu")
+	end,
+	setShown = function(show)
+		if show and not PathPack:IsFeatureEnabled(MODULE_ID, "groupBuffsMenu") then
+			PathPack:SetFeatureEnabled(MODULE_ID, "groupBuffsMenu", true)
+		end
+		PathPack:SetFeatureEnabled(MODULE_ID, FEATURE_ID, show)
+	end,
 })

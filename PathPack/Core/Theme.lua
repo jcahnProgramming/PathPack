@@ -1,37 +1,166 @@
--- PathPack core: theme tokens.
+-- PathPack core: theme tokens and presets.
 --
 -- UI code never hardcodes colors or fonts. It asks for a named token instead:
 --   local r, g, b, a = PathPack.Theme:Get("panel.background")
 --   local file, size, flags = PathPack.Theme:Get("font.primary")
 --
 -- Color tokens return r, g, b, a (0-1). Font tokens return file, size, flags.
--- A future theme system replaces token values with Theme:Set or Theme:Apply; listeners registered
--- with Theme:OnChanged are then called so open windows can re-read their tokens.
--- Keep Get's name, arguments and return values stable: features depend on them.
+-- Values come from three layers, highest first:
+--   1. overrides set with Theme:Set / Theme:Apply (cleared by Theme:Reset)
+--   2. the active preset (Theme:SetPreset; saved account-wide in PathPackDB.theme)
+--   3. the defaults below (the Dark preset)
+-- Listeners registered with Theme:OnChanged are called whenever a value changes, so open windows
+-- can re-read their tokens. Keep Get's name, arguments and return values stable.
+--
+-- Status colors (buff.*) are the same in every preset.
+--
+-- Font: font.primary is LibSharedMedia-3.0's "Expressway" (registered by ElvUI) when available,
+-- otherwise the standard game font. ElvUI may register it after PathPack loads, so it is resolved
+-- again on LibSharedMedia_Registered, then listeners are notified.
 local _, ns = ...
 local PathPack = ns.PathPack
 
 local Theme = {}
 PathPack.Theme = Theme
 
-local function defaultFont()
+local FONT_SIZE = 12
+local LSM_FONT = "Expressway"
+
+---------------------------------------------------------------------------
+-- Colors
+---------------------------------------------------------------------------
+local function hex(h, a)
+	return { tonumber(h:sub(2, 3), 16) / 255, tonumber(h:sub(4, 5), 16) / 255, tonumber(h:sub(6, 7), 16) / 255, a or 1 }
+end
+
+local function rgba(r, g, b, a)
+	return { r / 255, g / 255, b / 255, a }
+end
+
+local PRESET_ORDER = { "dark", "alliance", "horde", "light", "class" }
+
+local PRESET_NAMES = { dark = "Dark", alliance = "Alliance", horde = "Horde", light = "Light", class = "Class" }
+
+-- Preset colors as given in the 0.4.0 design. The class preset's accent is filled in at runtime.
+local PRESETS = {
+	dark = {
+		bg = rgba(0, 0, 0, 0.5), border = hex("#3a3a3a"), head = rgba(255, 255, 255, 0.04),
+		text = hex("#ffffff"), text2 = hex("#b8b8b8"), accent = hex("#3fc1c9"), accentSoft = rgba(63, 193, 201, 0.16),
+		onAccent = hex("#06191a"), field = rgba(255, 255, 255, 0.06), fieldBorder = hex("#4a4a4a"),
+		off = rgba(255, 255, 255, 0.16), rowLine = rgba(255, 255, 255, 0.06),
+	},
+	alliance = {
+		bg = rgba(8, 20, 46, 0.84), border = hex("#2c4a80"), head = rgba(40, 74, 140, 0.35),
+		text = hex("#f2f4f8"), text2 = hex("#b2bfd9"), accent = hex("#e3b54a"), accentSoft = rgba(227, 181, 74, 0.16),
+		onAccent = hex("#241a02"), field = rgba(255, 255, 255, 0.06), fieldBorder = hex("#3a5a92"),
+		off = rgba(255, 255, 255, 0.16), rowLine = rgba(255, 255, 255, 0.07),
+	},
+	horde = {
+		bg = rgba(30, 10, 10, 0.84), border = hex("#5c2424"), head = rgba(130, 24, 24, 0.3),
+		text = hex("#f6efea"), text2 = hex("#cdb6ac"), accent = hex("#c98a4b"), accentSoft = rgba(201, 138, 75, 0.18),
+		onAccent = hex("#2a1405"), field = rgba(255, 255, 255, 0.06), fieldBorder = hex("#6a3228"),
+		off = rgba(255, 255, 255, 0.16), rowLine = rgba(255, 255, 255, 0.07),
+	},
+	light = {
+		bg = rgba(234, 228, 212, 0.95), border = hex("#8f846d"), head = rgba(120, 100, 60, 0.14),
+		text = hex("#1d1a15"), text2 = hex("#4a443a"), accent = hex("#7a4e12"), accentSoft = rgba(122, 78, 18, 0.14),
+		onAccent = hex("#fff8ec"), field = rgba(0, 0, 0, 0.05), fieldBorder = hex("#a39780"),
+		off = rgba(0, 0, 0, 0.2), rowLine = rgba(0, 0, 0, 0.08),
+	},
+	class = {
+		bg = rgba(12, 12, 14, 0.72), border = hex("#44444c"), head = rgba(255, 255, 255, 0.05),
+		text = hex("#ffffff"), text2 = hex("#bcbcc4"), accent = nil, accentSoft = nil,
+		onAccent = hex("#121216"), field = rgba(255, 255, 255, 0.06), fieldBorder = hex("#50505a"),
+		off = rgba(255, 255, 255, 0.16), rowLine = rgba(255, 255, 255, 0.06),
+	},
+}
+
+-- Preset key -> token name.
+local PRESET_TOKENS = {
+	bg = "panel.background", border = "panel.border", head = "panel.head",
+	text = "text.primary", text2 = "text.secondary",
+	accent = "accent", accentSoft = "accent.soft", onAccent = "accent.on",
+	field = "field", fieldBorder = "field.border", off = "switch.off", rowLine = "row.line",
+}
+
+local function classAccent()
+	local _, token = UnitClass("player")
+	local color
+	if type(token) == "string" then
+		if C_ClassColor and C_ClassColor.GetClassColor then
+			local ok, c = pcall(C_ClassColor.GetClassColor, token)
+			if ok and type(c) == "table" then color = c end
+		end
+		color = color or (RAID_CLASS_COLORS and RAID_CLASS_COLORS[token])
+	end
+	if color and type(color.r) == "number" then return { color.r, color.g, color.b, 1 } end
+	return { 0.8, 0.8, 0.8, 1 } -- class unknown yet (very early load)
+end
+
+-- Token map ({ [token] = { r, g, b, a } }) for a preset.
+local function presetTokens(id)
+	local p = PRESETS[id] or PRESETS.dark
+	local out = {}
+	for key, token in pairs(PRESET_TOKENS) do
+		local value = p[key]
+		if id == "class" and key == "accent" then
+			value = classAccent()
+		elseif id == "class" and key == "accentSoft" then
+			local c = classAccent()
+			value = { c[1], c[2], c[3], 0.13 }
+		end
+		if value then out[token] = { value[1], value[2], value[3], value[4] } end
+	end
+	return out
+end
+
+---------------------------------------------------------------------------
+-- Fonts
+---------------------------------------------------------------------------
+local fontSource = "game font"
+
+local function gameFont()
 	local file, size, flags
 	if GameFontHighlight and GameFontHighlight.GetFont then
 		file, size, flags = GameFontHighlight:GetFont()
 	end
 	file = file or STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
-	size = (type(size) == "number" and size > 0) and size or 12
+	size = (type(size) == "number" and size > 0) and size or FONT_SIZE
 	return { file, size, flags or "" }
 end
 
+local function getLSM()
+	return LibStub and LibStub("LibSharedMedia-3.0", true) or nil
+end
+
+-- Returns the font.primary value and sets fontSource.
+local function resolveFont()
+	local LSM = getLSM()
+	if LSM then
+		local ok, valid = pcall(LSM.IsValid, LSM, "font", LSM_FONT)
+		if ok and valid then
+			local okFetch, file = pcall(LSM.Fetch, LSM, "font", LSM_FONT, true)
+			if okFetch and type(file) == "string" and file ~= "" then
+				fontSource = "Expressway via LibSharedMedia"
+				return { file, FONT_SIZE, "" }
+			end
+		end
+		fontSource = "game font (fallback: Expressway isn't registered with LibSharedMedia)"
+	else
+		fontSource = "game font (fallback: LibSharedMedia-3.0 not loaded)"
+	end
+	return gameFont()
+end
+
+---------------------------------------------------------------------------
+-- Tokens
+---------------------------------------------------------------------------
+local darkTokens = presetTokens("dark")
+
 -- kind is "color" ({ r, g, b, a }) or "font" ({ file, size, flags }).
 local DEFAULTS = {
-	["panel.background"] = { kind = "color", value = { 0, 0, 0, 0.5 } },
-	["panel.border"]     = { kind = "color", value = { 0.2, 0.2, 0.2, 0.9 } },
-	["text.primary"]     = { kind = "color", value = { 1, 1, 1, 1 } },
-	["text.secondary"]   = { kind = "color", value = { 0.75, 0.75, 0.75, 1 } },
-	["font.primary"]     = { kind = "font",  value = defaultFont() },
-	-- Group buff timers: cell color by remaining fraction (remaining / duration).
+	["font.primary"]     = { kind = "font",  value = gameFont() },
+	-- Group buff timers: cell color by remaining fraction (remaining / duration). Same in every preset.
 	["buff.good"]        = { kind = "color", value = { 0.20, 0.75, 0.25, 0.85 } }, -- more than 25% left
 	["buff.warn"]        = { kind = "color", value = { 0.90, 0.75, 0.15, 0.85 } }, -- 5% to 25% left
 	["buff.critical"]    = { kind = "color", value = { 0.85, 0.20, 0.20, 0.90 } }, -- less than 5% left
@@ -39,8 +168,12 @@ local DEFAULTS = {
 	["buff.unknown"]     = { kind = "color", value = { 0.25, 0.30, 0.40, 0.60 } }, -- state hidden (secret)
 	["buff.estimated"]   = { kind = "color", value = { 0.82, 0.82, 0.82, 0.80 } }, -- snapshot-driven time: dimmed text + corner dot
 }
+-- Preset-driven color tokens; the Dark preset is the default.
+for token, value in pairs(darkTokens) do DEFAULTS[token] = { kind = "color", value = value } end
 
-local overrides = {}   -- [token] = value table set by a theme
+local overrides = {}   -- [token] = value table set by Theme:Set / Theme:Apply
+local presetValues = {} -- [token] = value table from the active preset
+local presetId = "dark"
 local listeners = {}
 
 local function copyValue(value)
@@ -67,26 +200,25 @@ local function notify()
 	for i = 1, #listeners do ns.SafeCall(listeners[i]) end
 end
 
--- Theme:Get(token) -> r, g, b, a for colors; file, size, flags for fonts. Nothing for unknown tokens.
-function Theme:Get(token)
-	local entry = DEFAULTS[token]
-	if not entry then return end
-	local value = overrides[token] or entry.value
-	if entry.kind == "color" then
+local function unpackValue(kind, value)
+	if kind == "color" then
 		return value[1], value[2], value[3], value[4] or 1
 	end
 	return value[1], value[2], value[3] or ""
 end
 
--- Theme:GetDefault(token): same as Get, ignoring any theme override.
+-- Theme:Get(token) -> r, g, b, a for colors; file, size, flags for fonts. Nothing for unknown tokens.
+function Theme:Get(token)
+	local entry = DEFAULTS[token]
+	if not entry then return end
+	return unpackValue(entry.kind, overrides[token] or presetValues[token] or entry.value)
+end
+
+-- Theme:GetDefault(token): the built-in default (Dark preset, resolved font), ignoring presets and overrides.
 function Theme:GetDefault(token)
 	local entry = DEFAULTS[token]
 	if not entry then return end
-	local value = entry.value
-	if entry.kind == "color" then
-		return value[1], value[2], value[3], value[4] or 1
-	end
-	return value[1], value[2], value[3] or ""
+	return unpackValue(entry.kind, entry.value)
 end
 
 -- Theme:GetKind(token) -> "color", "font", or nil for unknown tokens.
@@ -122,7 +254,7 @@ function Theme:Apply(map)
 	return applied
 end
 
--- Theme:Reset([token]) drops one override, or all of them.
+-- Theme:Reset([token]) drops one override, or all of them. The active preset stays.
 function Theme:Reset(token)
 	if token then
 		overrides[token] = nil
@@ -131,6 +263,82 @@ function Theme:Reset(token)
 	end
 	notify()
 end
+
+---------------------------------------------------------------------------
+-- Presets
+---------------------------------------------------------------------------
+-- Theme:GetPresets() -> array of { id, name } in display order.
+function Theme:GetPresets()
+	local list = {}
+	for _, id in ipairs(PRESET_ORDER) do list[#list + 1] = { id = id, name = PRESET_NAMES[id] } end
+	return list
+end
+
+-- Theme:GetPreset() -> active preset id, name.
+function Theme:GetPreset()
+	return presetId, PRESET_NAMES[presetId]
+end
+
+-- Theme:GetPresetTokens(id) -> { [token] = { r, g, b, a } } for previews (doesn't apply anything).
+function Theme:GetPresetTokens(id)
+	return presetTokens(id)
+end
+
+local function applyPreset(id, silent)
+	if not PRESETS[id] then id = "dark" end
+	presetId = id
+	presetValues = presetTokens(id)
+	if not silent then notify() end
+end
+
+-- Theme:SetPreset(id) applies a preset live to every PathPack window and saves it account-wide.
+function Theme:SetPreset(id)
+	if not PRESETS[id] then return false end
+	local db = ns:GetAccountDB()
+	if db then db.theme = id end
+	applyPreset(id)
+	return true
+end
+
+-- Theme:GetFontSource() -> text describing where font.primary comes from.
+function Theme:GetFontSource()
+	return fontSource
+end
+
+local function refreshFont(silent)
+	local before = DEFAULTS["font.primary"].value[1]
+	DEFAULTS["font.primary"].value = resolveFont()
+	if not silent and before ~= DEFAULTS["font.primary"].value[1] then notify() end
+end
+
+DEFAULTS["font.primary"].value = resolveFont()
+
+local lsmHooked = false
+local function hookLSM()
+	if lsmHooked then return end
+	local LSM = getLSM()
+	if not (LSM and LSM.RegisterCallback) then return end
+	lsmHooked = true
+	LSM.RegisterCallback(Theme, "LibSharedMedia_Registered", function(_, mediaType, key)
+		if mediaType == "font" and key == LSM_FONT then ns.SafeCall(refreshFont) end
+	end)
+end
+hookLSM()
+
+ns:On("ADDON_LOADED", function(_, name)
+	if name == ns.ADDON_NAME then
+		local db = ns:GetAccountDB()
+		applyPreset(db and db.theme or "dark", true)
+	end
+	hookLSM()
+	refreshFont()
+end)
+
+ns:On("PLAYER_LOGIN", function()
+	-- The class is certainly known now (class preset accent), and every addon has loaded.
+	refreshFont(true)
+	applyPreset(presetId)
+end)
 
 ---------------------------------------------------------------------------
 -- Fonts. A FontString created without a font template has no font, and SetText on it errors

@@ -1,4 +1,4 @@
--- PathPack General: Group Buffs: Menu.
+-- PathPack General: Group Buffs (the buff menu).
 --
 -- /pathpack buffs (or /pp buffs) opens a window listing Self, Party and Raid Group N. Each row is a
 -- class-colored name followed by one icon per active buff definition (self-only buffs only on the
@@ -20,6 +20,12 @@
 --   * icon textures (non-secure regions) still update: saturation, alpha, range fading,
 --   * the window can't be opened, closed, moved or closed with Escape; open/close requests are
 --     queued until combat ends.
+--
+-- 0.4.0: this is the "Group Buffs" feature in the settings tree. Its page also holds the "Show
+-- timer grid" switch (the timers feature is its child) and "Fade out-of-range players" (option
+-- fadeRange, default on). Hover tooltips follow the window's Tooltips switch (Windows page). Theme
+-- changes only recolor and re-font non-secure regions, so they're safe in combat; sizes and
+-- anchors only change in layout(), which waits for PLAYER_REGEN_ENABLED.
 local _, ns = ...
 local PathPack = ns.PathPack
 local Theme = PathPack.Theme
@@ -61,6 +67,7 @@ local eventFrame = CreateFrame("Frame")
 local stats = { layouts = 0, attributeApplies = 0, queuedInCombat = 0 }
 
 local updateVisuals, applyAttributes, layout -- forward declarations
+local fadeRange                              -- forward declaration
 local hoveredIcon, updateIconHighlight      -- shift-hover highlight
 
 ---------------------------------------------------------------------------
@@ -137,9 +144,14 @@ local function addHint(text)
 	GameTooltip:AddLine(text, r, g, b, true)
 end
 
+local function tooltipsOn()
+	return window ~= nil and window:TooltipsEnabled()
+end
+
 local function iconOnEnter(self)
 	local def, unit = self.def, self.unit
 	if not def or not unit then return end
+	if not tooltipsOn() then return end
 	local member = Buffs:GetMember(unit)
 	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 	local pr, pg, pb = Theme:Get("text.primary")
@@ -180,6 +192,7 @@ local function nameOnEnter(self)
 	local unit = self.unit
 	local member = unit and Buffs:GetMember(unit)
 	if not member then return end
+	if not tooltipsOn() then return end
 	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 	local r, g, b = Buffs.ClassColor(member.class)
 	GameTooltip:SetText(member.name, r or 1, g or 1, b or 1)
@@ -485,6 +498,11 @@ local function setRangeAlpha(region, alpha, range)
 	end
 end
 
+-- "Fade out-of-range players" option (default on).
+fadeRange = function()
+	return PathPack:GetFeatureOption(MODULE_ID, FEATURE_ID, "fadeRange") ~= false
+end
+
 local function rangeDef(unit)
 	for _, def in ipairs(columns) do
 		if Buffs.AppliesTo(def, unit) then return def end
@@ -501,7 +519,7 @@ updateVisuals = function()
 		local member = Buffs:GetMember(unit)
 		local castable = Buffs.IsCastable(member)
 		local range = nil
-		if castable then range = rangeOf(unit, rangeDef(unit)) end
+		if castable and fadeRange() then range = rangeOf(unit, rangeDef(unit)) end
 
 		local text = row.name.text
 		text:SetText(member and member.name or unit)
@@ -642,7 +660,7 @@ local function createWindow()
 end
 
 local function quietReason()
-	if not enabled then return "Group Buffs: Menu is off. Turn it on in /pathpack." end
+	if not enabled then return "Group Buffs is off. Turn it on in /pathpack." end
 	local reason = Buffs:GetInactiveReason()
 	if reason then return "Group buff menu: nothing to show, " .. reason .. "." end
 	return nil
@@ -680,6 +698,10 @@ end
 
 function ns.ToggleBuffMenu()
 	if window and window:IsShown() then hideMenu() else openMenu() end
+end
+
+function ns.SetBuffMenuShown(show)
+	if show then openMenu() else hideMenu() end
 end
 
 ---------------------------------------------------------------------------
@@ -801,10 +823,28 @@ end
 
 PathPack:RegisterFeature(MODULE_ID, {
 	id = FEATURE_ID,
-	name = "Group Buffs: Menu",
-	description = "Type /pathpack buffs (or /pp buffs) for a window listing you, your party and raid groups with an icon per buff your class packs provide. Bright icons are missing: click to cast. Shift-click any icon to recast it, even if it's active. Click a name for that player's first missing buff (shift: the first buff). Layout and click targets update after combat.",
+	name = "Group Buffs",
+	description = "A buff menu (/pathpack buffs) listing you, your party and raid groups with an icon per buff your class packs provide, plus a timer grid with how long each buff has left. Bright icons are missing.",
 	defaultEnabled = true,
+	options = {
+		{
+			key = "fadeRange",
+			label = "Fade out-of-range players",
+			default = true,
+			OnChange = function()
+				if window and window:IsShown() then updateVisuals() end
+			end,
+		},
+	},
+	info = "Click: cast if missing \194\183 Shift-click: recast even if active",
 	OnEnable = onEnable,
 	OnDisable = onDisable,
 	GetStatus = getStatus,
+})
+
+ns.Panel:Describe(FEATURE_ID, {
+	title = "Group Buffs menu",
+	order = 30,
+	isShown = function() return window ~= nil and window:IsShown() end,
+	setShown = function(show) ns.SetBuffMenuShown(show) end,
 })

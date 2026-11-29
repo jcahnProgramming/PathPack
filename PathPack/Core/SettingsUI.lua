@@ -1,252 +1,977 @@
--- PathPack core: pop-out settings window, generated from the registry, plus a category in the
--- Blizzard Settings (AddOns) panel with a button that opens the pop-out.
+-- PathPack core: the settings window (0.4.0), generated from the registry, plus a category in the
+-- Blizzard Settings (AddOns) panel with a button that opens it.
+--
+-- Layout (640 x 440, a Panel with key "settings"; drag it by its header; Escape closes it):
+--   header  28px: "PP" mark, title, version, close button
+--   nav    170px: GENERAL / RACE / CLASS / INTERFACE, built from the registry (feature.category,
+--                feature.group). Only what applies to this character is listed: race features only
+--                for matching races, class packs for other classes greyed "Not available".
+--   content     : one page per feature (Enabled, child switches, options, info box), Appearance
+--                (theme presets) and Windows (Show / Lock / Tooltips / Reset per Panel window)
+--   footer  32px: "Copy debug log" (dev builds only), "Reset positions"
+--
+-- Every color and font comes from theme tokens; a theme change re-skins the whole window.
+-- Switches are flat Buttons built from textures (26x14, small 24x12).
+-- Hover tooltips here follow this window's own Tooltips switch (Windows page).
 local _, ns = ...
 local PathPack = ns.PathPack
 local Theme = PathPack.Theme
+local Panel = ns.Panel
 
-local WIDTH = 320
-local PADDING = 16
-local ROW_HEIGHT = 26
-
-local GREY = { 0.5, 0.5, 0.5 }
+local KEY = "settings"
+local FRAME_NAME = "PathPackSettingsFrame"
+local WIDTH, HEIGHT = 640, 440
+local HEADER_H, FOOTER_H, NAV_W = 28, 32, 170
+local PAD_X, PAD_Y = 16, 14
+local CONTENT_W = WIDTH - NAV_W - 2 - PAD_X * 2
+local NAV_ITEM_H = 20
+local NAV_INDENT = 12
+local DESC_W = 400
+local MEDIA = "Interface\\AddOns\\PathPack\\Media\\"
+local RESET_ICON = "Interface\\Buttons\\UI-RefreshButton"
 
 local window
-local headers, rows = {}, {}
+local selected          -- page key
+local pages = {}        -- [key] = page frame
+local texts = {}        -- every styled FontString
+local textures = {}     -- every token-colored texture
+local tinted = {}       -- every token-tinted file texture
+local switches = {}
+local refresh           -- forward
 
 ---------------------------------------------------------------------------
--- Position persistence
+-- Styling helpers (re-run on theme change)
 ---------------------------------------------------------------------------
-local function savePosition(frame)
-	local state = ns:GetWindowState()
-	if not state then return end
-	local point, _, relativePoint, x, y = frame:GetPoint(1)
-	state.point, state.relativePoint, state.x, state.y = point, relativePoint, x, y
+local function tooltipsOn()
+	return Panel:TooltipsEnabled(KEY)
 end
 
-local function restorePosition(frame)
-	frame:ClearAllPoints()
-	local state = ns:GetWindowState()
-	if state and state.point then
-		frame:SetPoint(state.point, UIParent, state.relativePoint or state.point, state.x or 0, state.y or 0)
+local function styleText(fs)
+	local _, size = Theme:Get("font.primary")
+	Theme:ApplyFont(fs, "font.primary", fs.ppSize - (type(size) == "number" and size or 12))
+	local r, g, b, a = Theme:Get(fs.ppToken)
+	fs:SetTextColor(r, g, b, a)
+	if fs.ppBold then
+		-- Faux semibold: a 1px shadow in the text's own color (fonts here have one weight).
+		fs:SetShadowColor(r, g, b, 0.75)
+		fs:SetShadowOffset(1, 0)
 	else
-		frame:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
+		fs:SetShadowColor(0, 0, 0, 0)
+		fs:SetShadowOffset(0, 0)
 	end
 end
 
----------------------------------------------------------------------------
--- Widgets
----------------------------------------------------------------------------
-local function playCheckboxSound(checked)
+-- newText(parent, px, token, bold) -> FontString with font.primary at px and a color token.
+local function newText(parent, px, token, bold)
+	local fs = parent:CreateFontString(nil, "OVERLAY")
+	fs.ppSize, fs.ppToken, fs.ppBold = px, token or "text.primary", bold and true or false
+	styleText(fs)
+	fs:SetJustifyH("LEFT")
+	if fs.SetWordWrap then fs:SetWordWrap(false) end
+	texts[#texts + 1] = fs
+	return fs
+end
+
+local function setTextStyle(fs, token, bold)
+	fs.ppToken = token or fs.ppToken
+	if bold ~= nil then fs.ppBold = bold and true or false end
+	styleText(fs)
+end
+
+local function colorTex(tex, token)
+	tex.ppToken = token
+	tex:SetColorTexture(Theme:Get(token))
+	textures[#textures + 1] = tex
+	return tex
+end
+
+local function setTexToken(tex, token)
+	tex.ppToken = token
+	tex:SetColorTexture(Theme:Get(token))
+end
+
+local function tintTex(tex, token)
+	tex.ppToken = token
+	tex:SetVertexColor(Theme:Get(token))
+	tinted[#tinted + 1] = tex
+	return tex
+end
+
+local function setTintToken(tex, token)
+	tex.ppToken = token
+	tex:SetVertexColor(Theme:Get(token))
+end
+
+-- 1px border inside a frame; returns the four edge textures.
+local function addBorder(frame, token, layer)
+	local edges = {}
+	for i = 1, 4 do edges[i] = colorTex(frame:CreateTexture(nil, layer or "BORDER"), token) end
+	edges[1]:SetPoint("TOPLEFT"); edges[1]:SetPoint("TOPRIGHT"); edges[1]:SetHeight(1)
+	edges[2]:SetPoint("BOTTOMLEFT"); edges[2]:SetPoint("BOTTOMRIGHT"); edges[2]:SetHeight(1)
+	edges[3]:SetPoint("TOPLEFT"); edges[3]:SetPoint("BOTTOMLEFT"); edges[3]:SetWidth(1)
+	edges[4]:SetPoint("TOPRIGHT"); edges[4]:SetPoint("BOTTOMRIGHT"); edges[4]:SetWidth(1)
+	return edges
+end
+
+local function setBorderToken(edges, token)
+	for _, edge in ipairs(edges) do setTexToken(edge, token) end
+end
+
+local function restyleAll()
+	for _, fs in ipairs(texts) do styleText(fs) end
+	for _, tex in ipairs(textures) do tex:SetColorTexture(Theme:Get(tex.ppToken)) end
+	for _, tex in ipairs(tinted) do tex:SetVertexColor(Theme:Get(tex.ppToken)) end
+end
+
+local function playToggleSound(on)
 	if not (PlaySound and SOUNDKIT) then return end
-	local sound = checked and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON or SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF
-	if sound then PlaySound(sound) end
+	local sound = on and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON or SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF
+	if sound then pcall(PlaySound, sound) end
 end
 
-local function getHeader(moduleId)
-	local header = headers[moduleId]
-	if header then return header end
-	header = CreateFrame("Frame", nil, window.content)
-	header:SetSize(WIDTH - PADDING * 2, 20)
-	header.title = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	Theme:EnsureFont(header.title, GameFontNormal)
-	header.title:SetPoint("TOPLEFT", 0, 0)
-	header.note = header:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-	Theme:EnsureFont(header.note, GameFontDisableSmall)
-	header.note:SetPoint("LEFT", header.title, "RIGHT", 8, 0)
-	header.line = header:CreateTexture(nil, "ARTWORK")
-	header.line:SetColorTexture(1, 1, 1, 0.15)
-	header.line:SetHeight(1)
-	header.line:SetPoint("TOPLEFT", header.title, "BOTTOMLEFT", 0, -3)
-	header.line:SetPoint("RIGHT", header, "RIGHT", 0, 0)
-	headers[moduleId] = header
-	return header
-end
-
-local function rowOnEnter(self)
-	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-	GameTooltip:SetText(self.feature.name, 1, 1, 1)
-	if self.feature.description then
-		GameTooltip:AddLine(self.feature.description, NORMAL_FONT_COLOR.r, NORMAL_FONT_COLOR.g, NORMAL_FONT_COLOR.b, true)
-	end
-	if not self.available then
-		GameTooltip:AddLine("Not available on this character", 1, 0.3, 0.3, true)
+local function showTooltip(owner, title, ...)
+	if not tooltipsOn() then return end
+	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+	GameTooltip:SetText(title, Theme:Get("text.primary"))
+	local sr, sg, sb = Theme:Get("text.secondary")
+	for i = 1, select("#", ...) do
+		local line = select(i, ...)
+		if line then GameTooltip:AddLine(line, sr, sg, sb, true) end
 	end
 	GameTooltip:Show()
 end
 
-local function rowOnLeave()
-	GameTooltip:Hide()
+local function hideTooltip() GameTooltip:Hide() end
+
+---------------------------------------------------------------------------
+-- Switch: a flat toggle built from textures (a real Button)
+---------------------------------------------------------------------------
+local function updateSwitch(s)
+	local inset = 2
+	s.knob:ClearAllPoints()
+	if s.checked then
+		setTexToken(s.track, "accent")
+		setTexToken(s.knob, "accent.on")
+		s.knob:SetPoint("RIGHT", s, "RIGHT", -inset, 0)
+	else
+		setTexToken(s.track, "switch.off")
+		setTexToken(s.knob, "text.primary")
+		s.knob:SetPoint("LEFT", s, "LEFT", inset, 0)
+	end
+	s:SetAlpha(s:IsEnabled() and 1 or 0.4)
 end
 
-local function rowOnClick(self)
-	local checked = self:GetChecked() and true or false
-	playCheckboxSound(checked)
-	PathPack:SetFeatureEnabled(self.feature.moduleId, self.feature.id, checked)
+-- createSwitch(parent, small, onToggle(checked)) -> Button with :SetChecked(bool), :GetChecked(),
+-- :SetSwitchEnabled(bool).
+local function createSwitch(parent, small, onToggle)
+	local s = CreateFrame("Button", nil, parent)
+	s:SetSize(small and 24 or 26, small and 12 or 14)
+	s:SetHitRectInsets(-4, -4, -4, -4)
+	s.track = colorTex(s:CreateTexture(nil, "ARTWORK"), "switch.off")
+	s.track:SetAllPoints(s)
+	local knob = small and 8 or 10
+	s.knob = colorTex(s:CreateTexture(nil, "OVERLAY"), "text.primary")
+	s.knob:SetSize(knob, knob)
+	s.checked = false
+	s.SetChecked = function(self, on)
+		self.checked = on and true or false
+		updateSwitch(self)
+	end
+	s.GetChecked = function(self) return self.checked end
+	s.SetSwitchEnabled = function(self, on)
+		if on then self:Enable() else self:Disable() end
+		updateSwitch(self)
+	end
+	s:SetScript("OnClick", function(self)
+		local on = not self.checked
+		self:SetChecked(on)
+		playToggleSound(on)
+		if onToggle then ns.SafeCall(onToggle, on) end
+	end)
+	switches[#switches + 1] = s
+	updateSwitch(s)
+	return s
 end
 
-local function getRow(moduleId, featureId)
-	local key = moduleId .. "\001" .. featureId
-	local row = rows[key]
-	if row then return row end
-	row = CreateFrame("CheckButton", nil, window.content, "UICheckButtonTemplate")
-	row:SetSize(24, 24)
-	row.label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	Theme:EnsureFont(row.label, GameFontHighlight)
-	row.label:SetPoint("LEFT", row, "RIGHT", 4, 1)
-	row.label:SetJustifyH("LEFT")
-	-- Template label (if any) is replaced by ours so both client templates look the same.
-	local templateText = row.Text or row.text
-	if templateText then templateText:SetText("") end
-	-- Let clicks on the label toggle the checkbox too.
-	row:SetHitRectInsets(0, -(WIDTH - PADDING * 2 - 30), 0, 0)
-	row:SetScript("OnEnter", rowOnEnter)
-	row:SetScript("OnLeave", rowOnLeave)
-	row:SetScript("OnClick", rowOnClick)
-	rows[key] = row
+---------------------------------------------------------------------------
+-- Buttons
+---------------------------------------------------------------------------
+local function dashedBorder(frame, width, height, token)
+	local edges = {}
+	local function dash(w, h, point, x, y)
+		local t = colorTex(frame:CreateTexture(nil, "BORDER"), token)
+		t:SetSize(w, h)
+		t:SetPoint(point, frame, point, x, y)
+		edges[#edges + 1] = t
+	end
+	for x = 0, width - 3, 5 do
+		dash(3, 1, "TOPLEFT", x, 0)
+		dash(3, 1, "BOTTOMLEFT", x, 0)
+	end
+	for y = 0, height - 3, 5 do
+		dash(1, 3, "TOPLEFT", 0, -y)
+		dash(1, 3, "TOPRIGHT", 0, -y)
+	end
+	return edges
+end
+
+-- createButton(parent, label, width, height, opts) -> flat button. opts: dashed, textToken, tooltip = { title, line }.
+local function createButton(parent, label, width, height, opts)
+	opts = opts or {}
+	local b = CreateFrame("Button", nil, parent)
+	b:SetSize(width, height)
+	b.bg = colorTex(b:CreateTexture(nil, "BACKGROUND"), opts.dashed and "switch.off" or "field")
+	b.bg:SetAllPoints(b)
+	if opts.dashed then b.bg:SetAlpha(0.25) end
+	b.borderToken = opts.dashed and "text.secondary" or "field.border"
+	b.edges = opts.dashed and dashedBorder(b, width, height, b.borderToken) or addBorder(b, b.borderToken)
+	b.text = newText(b, 11, opts.textToken or "text.primary")
+	b.text:SetPoint("CENTER", b, "CENTER", 0, 0)
+	b.text:SetText(label)
+	b:SetScript("OnEnter", function(self)
+		setBorderToken(self.edges, "accent")
+		if opts.tooltip then showTooltip(self, opts.tooltip[1], opts.tooltip[2]) end
+	end)
+	b:SetScript("OnLeave", function(self)
+		setBorderToken(self.edges, self.borderToken)
+		hideTooltip()
+	end)
+	return b
+end
+
+local function createIconButton(parent, icon, size, tooltipTitle, tooltipLine)
+	local b = CreateFrame("Button", nil, parent)
+	b:SetSize(size, size)
+	b.bg = colorTex(b:CreateTexture(nil, "BACKGROUND"), "field")
+	b.bg:SetAllPoints(b)
+	b.edges = addBorder(b, "field.border")
+	b.icon = b:CreateTexture(nil, "ARTWORK")
+	b.icon:SetTexture(icon)
+	b.icon:SetSize(size - 6, size - 6)
+	b.icon:SetPoint("CENTER")
+	b.icon:SetDesaturated(true)
+	tintTex(b.icon, "text.secondary")
+	b:SetScript("OnEnter", function(self)
+		setBorderToken(self.edges, "accent")
+		setTintToken(self.icon, "text.primary")
+		showTooltip(self, tooltipTitle, tooltipLine)
+	end)
+	b:SetScript("OnLeave", function(self)
+		setBorderToken(self.edges, "field.border")
+		setTintToken(self.icon, "text.secondary")
+		hideTooltip()
+	end)
+	return b
+end
+
+---------------------------------------------------------------------------
+-- Navigation model (from the registry)
+---------------------------------------------------------------------------
+local function featureKey(moduleId, featureId)
+	return "feature:" .. moduleId .. ":" .. featureId
+end
+
+local function buildModel()
+	local general = { title = "GENERAL", rows = {} }
+	local race = { title = "RACE", rows = {} }
+	local class = { title = "CLASS", rows = {} }
+	local raceGroups, raceOrder = {}, {}
+	local classGroups, classOrder = {}, {}
+
+	local function entry(module, feature, available)
+		return {
+			kind = "item", key = featureKey(module.id, feature.id),
+			label = feature.navName or feature.name, module = module, feature = feature, available = available,
+		}
+	end
+
+	for _, moduleId in ipairs(ns.moduleOrder) do
+		local module = ns.modules[moduleId]
+		local available = ns:IsModuleAvailable(module)
+		for _, featureId in ipairs(module.featureOrder) do
+			local feature = module.features[featureId]
+			if not feature.parent then
+				local category = feature.category or "general"
+				if category == "general" then
+					if available then general.rows[#general.rows + 1] = entry(module, feature, true) end
+				elseif category == "race" then
+					if available and ns:RaceMatches(feature) then
+						local name = feature.group or "Other"
+						if not raceGroups[name] then
+							raceGroups[name] = { label = name, available = true, items = {} }
+							raceOrder[#raceOrder + 1] = name
+						end
+						table.insert(raceGroups[name].items, entry(module, feature, true))
+					end
+				else
+					local name = feature.group or module.name
+					if not classGroups[name] then
+						classGroups[name] = { label = name, available = available, items = {} }
+						classOrder[#classOrder + 1] = name
+					end
+					local g = classGroups[name]
+					g.available = g.available or available
+					table.insert(g.items, entry(module, feature, available))
+				end
+			end
+		end
+	end
+
+	local function addGroups(section, groups, order)
+		-- Available groups first, then other classes (greyed).
+		local sorted = {}
+		for _, name in ipairs(order) do sorted[#sorted + 1] = groups[name] end
+		table.sort(sorted, function(a, b)
+			if a.available ~= b.available then return a.available end
+			return false
+		end)
+		for _, g in ipairs(sorted) do
+			section.rows[#section.rows + 1] = { kind = "group", label = g.label, available = g.available }
+			if not g.available then
+				section.rows[#section.rows + 1] = { kind = "note", label = "Not available on this character" }
+			end
+			for _, item in ipairs(g.items) do
+				item.indent = true
+				section.rows[#section.rows + 1] = item
+			end
+		end
+	end
+	addGroups(race, raceGroups, raceOrder)
+	addGroups(class, classGroups, classOrder)
+
+	local interface = { title = "INTERFACE", rows = {
+		{ kind = "item", key = "appearance", label = "Appearance", available = true },
+		{ kind = "item", key = "windows", label = "Windows", available = true },
+	} }
+
+	local sections = {}
+	for _, section in ipairs({ general, race, class, interface }) do
+		if #section.rows > 0 then sections[#sections + 1] = section end
+	end
+	return sections
+end
+
+local function findEntry(sections, key)
+	for _, section in ipairs(sections) do
+		for _, row in ipairs(section.rows) do
+			if row.kind == "item" and row.key == key then return row end
+		end
+	end
+	return nil
+end
+
+local function firstItem(sections)
+	for _, section in ipairs(sections) do
+		for _, row in ipairs(section.rows) do
+			if row.kind == "item" then return row end
+		end
+	end
+	return nil
+end
+
+---------------------------------------------------------------------------
+-- Navigation widgets
+---------------------------------------------------------------------------
+local navItems, navLabels = {}, {}
+
+local function navItemOnClick(self)
+	if not self.entry then return end
+	selected = self.entry.key
+	refresh()
+end
+
+local function getNavItem(index)
+	local b = navItems[index]
+	if b then return b end
+	b = CreateFrame("Button", nil, window.nav)
+	b:SetHeight(NAV_ITEM_H)
+	b.sel = colorTex(b:CreateTexture(nil, "BACKGROUND"), "accent.soft")
+	b.sel:SetAllPoints(b)
+	b.hover = colorTex(b:CreateTexture(nil, "BACKGROUND"), "field")
+	b.hover:SetAllPoints(b)
+	b.hover:Hide()
+	b.bar = colorTex(b:CreateTexture(nil, "ARTWORK"), "accent")
+	b.bar:SetPoint("TOPLEFT"); b.bar:SetPoint("BOTTOMLEFT"); b.bar:SetWidth(2)
+	b.label = newText(b, 12, "text.primary")
+	b:SetScript("OnClick", navItemOnClick)
+	b:SetScript("OnEnter", function(self) if not self.isSelected then self.hover:Show() end end)
+	b:SetScript("OnLeave", function(self) self.hover:Hide() end)
+	navItems[index] = b
+	return b
+end
+
+local function getNavLabel(index)
+	local fs = navLabels[index]
+	if fs then return fs end
+	fs = newText(window.nav, 10, "text.secondary")
+	navLabels[index] = fs
+	return fs
+end
+
+local function layoutNav(sections)
+	for _, b in ipairs(navItems) do b:Hide() b.entry = nil end
+	for _, fs in ipairs(navLabels) do fs:Hide() end
+	local nav = window.nav
+	local y = 10
+	local itemIndex, labelIndex = 0, 0
+	for _, section in ipairs(sections) do
+		labelIndex = labelIndex + 1
+		local header = getNavLabel(labelIndex)
+		header.ppSize = 10
+		setTextStyle(header, "text.secondary", false)
+		header:ClearAllPoints()
+		header:SetPoint("TOPLEFT", nav, "TOPLEFT", 12, -y)
+		header:SetText(section.title)
+		header:SetAlpha(1)
+		header:Show()
+		y = y + 18
+		for _, row in ipairs(section.rows) do
+			if row.kind == "item" then
+				itemIndex = itemIndex + 1
+				local b = getNavItem(itemIndex)
+				b.entry = row
+				b:ClearAllPoints()
+				b:SetPoint("TOPLEFT", nav, "TOPLEFT", 0, -y)
+				b:SetPoint("RIGHT", nav, "RIGHT", 0, 0)
+				local indent = 12 + (row.indent and NAV_INDENT or 0)
+				b.label:ClearAllPoints()
+				b.label:SetPoint("LEFT", b, "LEFT", indent, 0)
+				b.label:SetPoint("RIGHT", b, "RIGHT", -6, 0)
+				b.label:SetText(row.label)
+				local isSelected = row.key == selected
+				b.isSelected = isSelected
+				b.sel:SetShown(isSelected)
+				b.bar:SetShown(isSelected)
+				b.hover:Hide()
+				setTextStyle(b.label, "text.primary", isSelected)
+				b:SetAlpha(row.available and 1 or 0.5)
+				b:Show()
+				y = y + NAV_ITEM_H
+			else
+				labelIndex = labelIndex + 1
+				local fs = getNavLabel(labelIndex)
+				fs:ClearAllPoints()
+				if row.kind == "group" then
+					fs.ppSize = 12
+					setTextStyle(fs, "text.secondary", false)
+					fs:SetPoint("TOPLEFT", nav, "TOPLEFT", 12, -(y + 4))
+					fs:SetAlpha(row.available and 1 or 0.5)
+					y = y + NAV_ITEM_H
+				else -- note
+					fs.ppSize = 10
+					setTextStyle(fs, "text.secondary", false)
+					fs:SetPoint("TOPLEFT", nav, "TOPLEFT", 12 + NAV_INDENT, -(y + 1))
+					fs:SetAlpha(0.7)
+					y = y + 14
+				end
+				fs:SetText(row.label)
+				fs:Show()
+			end
+		end
+		y = y + 8
+	end
+end
+
+---------------------------------------------------------------------------
+-- Page pieces
+---------------------------------------------------------------------------
+local function newPage()
+	local page = CreateFrame("Frame", nil, window.content)
+	page:SetPoint("TOPLEFT", window.content, "TOPLEFT", PAD_X, -PAD_Y)
+	page:SetPoint("BOTTOMRIGHT", window.content, "BOTTOMRIGHT", -PAD_X, PAD_Y)
+	page:Hide()
+	page.title = newText(page, 16, "text.primary", true)
+	page.title:SetPoint("TOPLEFT", page, "TOPLEFT", 0, 0)
+	page.desc = newText(page, 12, "text.secondary")
+	page.desc:SetPoint("TOPLEFT", page.title, "BOTTOMLEFT", 0, -6)
+	page.desc:SetWidth(DESC_W)
+	if page.desc.SetWordWrap then page.desc:SetWordWrap(true) end
+	return page
+end
+
+-- A switch row: label (+ optional sub-line) on the left, switch on the right. Clicking the row
+-- toggles the switch.
+local function newSwitchRow(page, label, sub, onToggle)
+	local row = CreateFrame("Button", nil, page)
+	row:SetHeight(sub and 40 or 30)
+	row.label = newText(row, 12, "text.primary")
+	row.label:SetText(label)
+	row.switch = createSwitch(row, false, onToggle)
+	row.switch:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+	if sub then
+		row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -6)
+		row.sub = newText(row, 11, "text.secondary")
+		row.sub:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -4)
+		row.sub:SetText(sub)
+	else
+		row.label:SetPoint("LEFT", row, "LEFT", 0, 0)
+	end
+	row.line = colorTex(row:CreateTexture(nil, "BACKGROUND"), "row.line")
+	row.line:SetPoint("BOTTOMLEFT"); row.line:SetPoint("BOTTOMRIGHT"); row.line:SetHeight(1)
+	row:SetScript("OnClick", function(self)
+		if self.switch:IsEnabled() then self.switch:Click() end
+	end)
 	return row
 end
 
----------------------------------------------------------------------------
--- Layout
----------------------------------------------------------------------------
-local function sortedModules()
-	local list = {}
-	for _, moduleId in ipairs(ns.moduleOrder) do
-		local module = ns.modules[moduleId]
-		if #module.featureOrder > 0 then table.insert(list, module) end
+local function stackRows(page, rows, anchor, gap)
+	local previous = anchor
+	for i, row in ipairs(rows) do
+		row:ClearAllPoints()
+		row:SetPoint("TOPLEFT", previous, "BOTTOMLEFT", 0, i == 1 and -(gap or 6) or 0)
+		row:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+		previous = row
 	end
-	-- General (class-agnostic) modules first, then class packs alphabetically.
-	table.sort(list, function(a, b)
-		local ag, bg = a.class == nil, b.class == nil
-		if ag ~= bg then return ag end
-		return (a.name or a.id) < (b.name or b.id)
-	end)
-	return list
+	return previous
 end
 
-local function layout()
-	if not window then return end
-	for _, h in pairs(headers) do h:Hide() end
-	for _, r in pairs(rows) do r:Hide() end
+---------------------------------------------------------------------------
+-- Feature page
+---------------------------------------------------------------------------
+local function buildFeaturePage(entry)
+	local module, feature = entry.module, entry.feature
+	local page = newPage()
+	page.title:SetText(feature.name)
+	page.desc:SetText(feature.description or "")
 
-	local y = 0
-	local modules = sortedModules()
-	for _, module in ipairs(modules) do
+	page.note = newText(page, 11, "accent")
+	page.note:SetText("Not available on this character")
+
+	page.divider = colorTex(page:CreateTexture(nil, "ARTWORK"), "panel.border")
+	page.divider:SetHeight(1)
+	page.section = newText(page, 10, "text.secondary")
+	page.section:SetText("FEATURE")
+
+	page.rows = {}
+	page.enabledRow = newSwitchRow(page, "Enabled", nil, function(on)
+		PathPack:SetFeatureEnabled(module.id, feature.id, on)
+	end)
+	page.rows[#page.rows + 1] = page.enabledRow
+
+	page.childRows = {}
+	for _, childId in ipairs(module.featureOrder) do
+		local child = module.features[childId]
+		if child.parent == feature.id then
+			local row = newSwitchRow(page, child.optionLabel or child.name, child.optionSub, function(on)
+				PathPack:SetFeatureEnabled(module.id, child.id, on)
+			end)
+			row.child = child
+			page.childRows[#page.childRows + 1] = row
+			page.rows[#page.rows + 1] = row
+		end
+	end
+
+	page.optionRows = {}
+	for _, option in ipairs(feature.options or {}) do
+		local row = newSwitchRow(page, option.label or option.key, option.sub, function(on)
+			PathPack:SetFeatureOption(module.id, feature.id, option.key, on)
+		end)
+		row.option = option
+		page.optionRows[#page.optionRows + 1] = row
+		page.rows[#page.rows + 1] = row
+	end
+
+	if feature.info then
+		local box = CreateFrame("Frame", nil, page)
+		box.bg = colorTex(box:CreateTexture(nil, "BACKGROUND"), "field")
+		box.bg:SetAllPoints(box)
+		addBorder(box, "field.border")
+		box.text = newText(box, 11, "text.secondary")
+		box.text:SetPoint("TOPLEFT", box, "TOPLEFT", 10, -8)
+		box.text:SetPoint("RIGHT", box, "RIGHT", -10, 0)
+		if box.text.SetWordWrap then box.text:SetWordWrap(true) end
+		box.text:SetText(feature.info)
+		page.info = box
+	end
+
+	page.Refresh = function(self)
 		local available = ns:IsModuleAvailable(module)
-		local header = getHeader(module.id)
-		header:ClearAllPoints()
-		header:SetPoint("TOPLEFT", window.content, "TOPLEFT", 0, -y)
-		header.title:SetText(module.name)
+		local enabled = PathPack:IsFeatureEnabled(module.id, feature.id)
+		self.note:ClearAllPoints()
+		self.divider:ClearAllPoints()
 		if available then
-			header.title:SetTextColor(NORMAL_FONT_COLOR.r, NORMAL_FONT_COLOR.g, NORMAL_FONT_COLOR.b)
-			header.note:SetText("")
+			self.note:Hide()
+			self.divider:SetPoint("TOPLEFT", self.desc, "BOTTOMLEFT", 0, -12)
 		else
-			header.title:SetTextColor(unpack(GREY))
-			header.note:SetText("Not available on this character")
+			self.note:SetPoint("TOPLEFT", self.desc, "BOTTOMLEFT", 0, -8)
+			self.note:Show()
+			self.divider:SetPoint("TOPLEFT", self.note, "BOTTOMLEFT", 0, -12)
 		end
-		header:Show()
-		y = y + 24
+		self.divider:SetPoint("RIGHT", self, "RIGHT", 0, 0)
+		self.section:ClearAllPoints()
+		self.section:SetPoint("TOPLEFT", self.divider, "BOTTOMLEFT", 0, -12)
+		local last = stackRows(self, self.rows, self.section, 4)
 
-		for _, featureId in ipairs(module.featureOrder) do
-			local feature = module.features[featureId]
-			local row = getRow(module.id, featureId)
-			row.feature = feature
-			row.available = available
-			row:ClearAllPoints()
-			row:SetPoint("TOPLEFT", window.content, "TOPLEFT", 0, -y)
-			row.label:SetText(feature.name)
-			row:SetChecked(PathPack:IsFeatureEnabled(module.id, featureId))
-			if available then
-				row:Enable()
-				row.label:SetTextColor(HIGHLIGHT_FONT_COLOR.r, HIGHLIGHT_FONT_COLOR.g, HIGHLIGHT_FONT_COLOR.b)
-			else
-				row:Disable()
-				row.label:SetTextColor(unpack(GREY))
-			end
+		self.enabledRow.switch:SetChecked(enabled)
+		self.enabledRow.switch:SetSwitchEnabled(available)
+		for _, row in ipairs(self.childRows) do
+			row.switch:SetChecked(PathPack:IsFeatureEnabled(module.id, row.child.id))
+			row.switch:SetSwitchEnabled(available and enabled)
+			row:SetAlpha((available and enabled) and 1 or 0.6)
+		end
+		for _, row in ipairs(self.optionRows) do
+			row.switch:SetChecked(PathPack:GetFeatureOption(module.id, feature.id, row.option.key) and true or false)
+			row.switch:SetSwitchEnabled(available and enabled)
+			row:SetAlpha((available and enabled) and 1 or 0.6)
+		end
+		if self.info then
+			self.info:ClearAllPoints()
+			self.info:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, -12)
+			self.info:SetPoint("RIGHT", self, "RIGHT", 0, 0)
+			self.info:SetHeight(math.ceil((self.info.text:GetStringHeight() or 12) + 16))
+		end
+	end
+	return page
+end
+
+---------------------------------------------------------------------------
+-- Appearance page (theme presets)
+---------------------------------------------------------------------------
+local CARD_GAP = 10
+local CARD_W = math.floor((CONTENT_W - CARD_GAP * 2) / 3)
+local CARD_H = 100
+local PREVIEW_H = 62
+
+local function escape(c)
+	local function byte(v) return math.floor(math.max(0, math.min(1, v or 1)) * 255 + 0.5) end
+	return ("|cff%02x%02x%02x"):format(byte(c[1]), byte(c[2]), byte(c[3]))
+end
+
+local function buildCard(page, preset, index)
+	local card = CreateFrame("Button", nil, page)
+	card:SetSize(CARD_W, CARD_H)
+	local col, rowIndex = (index - 1) % 3, math.floor((index - 1) / 3)
+	card:SetPoint("TOPLEFT", page.subtitleAnchor, "BOTTOMLEFT", col * (CARD_W + CARD_GAP), -14 - rowIndex * (CARD_H + CARD_GAP))
+	card.preset = preset
+	card.bg = colorTex(card:CreateTexture(nil, "BACKGROUND"), "field")
+	card.bg:SetAllPoints(card)
+	card.edges = addBorder(card, "field.border")
+
+	-- Mini window preview in the preset's own colors (filled in by Refresh).
+	local p = CreateFrame("Frame", nil, card)
+	p:SetPoint("TOPLEFT", card, "TOPLEFT", 6, -6)
+	p:SetPoint("TOPRIGHT", card, "TOPRIGHT", -6, -6)
+	p:SetHeight(PREVIEW_H)
+	p.bg = p:CreateTexture(nil, "BACKGROUND")
+	p.bg:SetAllPoints(p)
+	p.edges = {}
+	for i = 1, 4 do p.edges[i] = p:CreateTexture(nil, "BORDER") end
+	p.edges[1]:SetPoint("TOPLEFT"); p.edges[1]:SetPoint("TOPRIGHT"); p.edges[1]:SetHeight(1)
+	p.edges[2]:SetPoint("BOTTOMLEFT"); p.edges[2]:SetPoint("BOTTOMRIGHT"); p.edges[2]:SetHeight(1)
+	p.edges[3]:SetPoint("TOPLEFT"); p.edges[3]:SetPoint("BOTTOMLEFT"); p.edges[3]:SetWidth(1)
+	p.edges[4]:SetPoint("TOPRIGHT"); p.edges[4]:SetPoint("BOTTOMRIGHT"); p.edges[4]:SetWidth(1)
+	p.head = p:CreateTexture(nil, "ARTWORK")
+	p.head:SetPoint("TOPLEFT", 1, -1); p.head:SetPoint("TOPRIGHT", -1, -1); p.head:SetHeight(14)
+	p.dot = p:CreateTexture(nil, "OVERLAY")
+	p.dot:SetTexture(MEDIA .. "Circle")
+	p.dot:SetSize(6, 6)
+	p.dot:SetPoint("LEFT", p.head, "LEFT", 5, 0)
+	p.name = newText(p, 9, "text.primary")
+	p.name:SetPoint("LEFT", p.dot, "RIGHT", 4, 0)
+	p.ttl = newText(p, 10, "text.primary")
+	p.ttl:SetPoint("TOPLEFT", p, "TOPLEFT", 7, -22)
+	p.chips = {}
+	local tokens = { "buff.good", "buff.warn", "buff.critical", "buff.missing" }
+	for i, token in ipairs(tokens) do
+		local chip = colorTex(p:CreateTexture(nil, "ARTWORK"), token)
+		chip:SetSize(18, 7)
+		chip:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", 7 + (i - 1) * 22, 8)
+		p.chips[i] = chip
+	end
+	card.preview = p
+
+	card.label = newText(card, 12, "text.primary")
+	card.label:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 8, 9)
+	card.label:SetText(preset.name)
+
+	card.chip = CreateFrame("Frame", nil, card)
+	card.chip:SetSize(40, 14)
+	card.chip:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -7, 8)
+	card.chip.bg = colorTex(card.chip:CreateTexture(nil, "ARTWORK"), "accent")
+	card.chip.bg:SetAllPoints(card.chip)
+	card.chip.text = newText(card.chip, 10, "accent.on")
+	card.chip.text:SetPoint("CENTER", card.chip, "CENTER", 0, 0)
+	card.chip.text:SetText("Active")
+
+	card:SetScript("OnClick", function(self)
+		Theme:SetPreset(self.preset.id)
+		playToggleSound(true)
+	end)
+	card:SetScript("OnEnter", function(self)
+		if not self.isActive then setBorderToken(self.edges, "text.secondary") end
+		showTooltip(self, self.preset.name, "Click to use this theme for every PathPack window.")
+	end)
+	card:SetScript("OnLeave", function(self)
+		setBorderToken(self.edges, self.isActive and "accent" or "field.border")
+		hideTooltip()
+	end)
+
+	card.Refresh = function(self)
+		local t = Theme:GetPresetTokens(self.preset.id)
+		local pv = self.preview
+		pv.bg:SetColorTexture(unpack(t["panel.background"]))
+		for _, edge in ipairs(pv.edges) do edge:SetColorTexture(unpack(t["panel.border"])) end
+		pv.head:SetColorTexture(unpack(t["panel.head"]))
+		pv.dot:SetVertexColor(unpack(t["accent"]))
+		pv.name:SetText(escape(t["text.primary"]) .. "PathPack|r")
+		pv.ttl:SetText(escape(t["text.secondary"]) .. "TTL:|r " .. escape(t["text.primary"]) .. "1h 23m|r")
+		local active = Theme:GetPreset() == self.preset.id
+		self.isActive = active
+		setTexToken(self.bg, active and "accent.soft" or "field")
+		setBorderToken(self.edges, active and "accent" or "field.border")
+		setTextStyle(self.label, "text.primary", active)
+		self.chip:SetShown(active)
+		self.chip:SetWidth(math.ceil((self.chip.text:GetStringWidth() or 30) + 10))
+	end
+	return card
+end
+
+local function buildAppearancePage()
+	local page = newPage()
+	page.title:SetText("Appearance")
+	page.desc:SetText("Theme preset for every PathPack window. Status colors never change.")
+	page.subtitleAnchor = page.desc
+	page.cards = {}
+	for i, preset in ipairs(Theme:GetPresets()) do
+		page.cards[i] = buildCard(page, preset, i)
+	end
+	page.Refresh = function(self)
+		for _, card in ipairs(self.cards) do card:Refresh() end
+	end
+	return page
+end
+
+---------------------------------------------------------------------------
+-- Windows page
+---------------------------------------------------------------------------
+local COL_W = 62
+local COLUMNS = { "Show", "Lock", "Tooltips", "Reset" }
+
+local function columnX(i)
+	return CONTENT_W - (#COLUMNS - i + 1) * COL_W
+end
+
+local function buildWindowsPage()
+	local page = newPage()
+	page.title:SetText("Windows")
+	page.desc:SetText("Every movable PathPack window. Drag a window by its header to move it.")
+
+	local head = CreateFrame("Frame", nil, page)
+	head:SetHeight(24)
+	head:SetPoint("TOPLEFT", page.desc, "BOTTOMLEFT", 0, -14)
+	head:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+	local first = newText(head, 10, "text.secondary")
+	first:SetPoint("LEFT", head, "LEFT", 0, 0)
+	first:SetText("Window")
+	for i, name in ipairs(COLUMNS) do
+		local fs = newText(head, 10, "text.secondary")
+		fs:SetJustifyH("CENTER")
+		fs:SetWidth(COL_W)
+		fs:SetPoint("LEFT", head, "LEFT", columnX(i), 0)
+		fs:SetText(name)
+	end
+	local line = colorTex(head:CreateTexture(nil, "BACKGROUND"), "row.line")
+	line:SetPoint("BOTTOMLEFT"); line:SetPoint("BOTTOMRIGHT"); line:SetHeight(1)
+	page.head = head
+	page.rows = {}
+
+	local function getRow(index)
+		local row = page.rows[index]
+		if row then return row end
+		row = CreateFrame("Frame", nil, page)
+		row:SetHeight(36)
+		row:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -(index - 1) * 36)
+		row:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+		row.name = newText(row, 12, "text.primary")
+		row.name:SetPoint("LEFT", row, "LEFT", 0, 0)
+		row.name:SetWidth(columnX(1) - 8)
+		local function center(widget, i)
+			widget:SetPoint("CENTER", row, "LEFT", columnX(i) + COL_W / 2, 0)
+		end
+		row.show = createSwitch(row, true, function(on) Panel:SetWindowShown(row.key, on) end)
+		center(row.show, 1)
+		row.lock = createSwitch(row, true, function(on) Panel:SetLocked(row.key, on) end)
+		center(row.lock, 2)
+		row.tips = createSwitch(row, true, function(on) Panel:SetTooltipsEnabled(row.key, on) end)
+		center(row.tips, 3)
+		row.reset = createIconButton(row, RESET_ICON, 20, "Reset position", "Moves this window back to its default spot.")
+		center(row.reset, 4)
+		row.reset:SetScript("OnClick", function() Panel:ResetPosition(row.key) end)
+		row.line = colorTex(row:CreateTexture(nil, "BACKGROUND"), "row.line")
+		row.line:SetPoint("BOTTOMLEFT"); row.line:SetPoint("BOTTOMRIGHT"); row.line:SetHeight(1)
+		page.rows[index] = row
+		return row
+	end
+
+	page.Refresh = function()
+		local list = Panel:GetWindows()
+		for _, row in ipairs(page.rows) do row:Hide() end
+		for i, info in ipairs(list) do
+			local row = getRow(i)
+			row.key = info.key
+			row.name:SetText(info.title)
+			row.show:SetChecked(Panel:IsWindowShown(info.key))
+			row.lock:SetChecked(Panel:IsLocked(info.key))
+			row.tips:SetChecked(Panel:TooltipsEnabled(info.key))
 			row:Show()
-			y = y + ROW_HEIGHT
 		end
-		y = y + 10
 	end
+	return page
+end
 
-	if #modules == 0 then
-		window.empty:Show()
-		y = 40
+---------------------------------------------------------------------------
+-- Refresh
+---------------------------------------------------------------------------
+local function getPage(entry)
+	local key = entry.key
+	if pages[key] then return pages[key] end
+	local page
+	if key == "appearance" then
+		page = buildAppearancePage()
+	elseif key == "windows" then
+		page = buildWindowsPage()
 	else
-		window.empty:Hide()
+		page = buildFeaturePage(entry)
 	end
+	pages[key] = page
+	return page
+end
 
-	window.content:SetHeight(math.max(y, 1))
-	window:SetHeight(y + 32 + PADDING + 18)
+refresh = function()
+	if not (window and window:IsShown()) then return end
+	local sections = buildModel()
+	local entry = selected and findEntry(sections, selected)
+	if not entry then
+		entry = firstItem(sections)
+		selected = entry and entry.key
+	end
+	layoutNav(sections)
+	for key, page in pairs(pages) do
+		if key ~= selected then page:Hide() end
+	end
+	if entry then
+		local page = getPage(entry)
+		page:Show()
+		page:Refresh()
+	end
 end
 
 ---------------------------------------------------------------------------
 -- Window
 ---------------------------------------------------------------------------
 local function createWindow()
-	local f = CreateFrame("Frame", "PathPackSettingsFrame", UIParent, "BasicFrameTemplateWithInset")
-	f:SetSize(WIDTH, 200)
-	f:SetFrameStrata("DIALOG")
+	local f = Panel:Create({
+		key = KEY,
+		name = FRAME_NAME,
+		defaultPoint = { "CENTER", "CENTER", 0, 40 },
+		strata = "DIALOG",
+	})
+	f:SetSize(WIDTH, HEIGHT)
 	f:SetToplevel(true)
-	f:SetClampedToScreen(true)
-	f:SetMovable(true)
-	f:EnableMouse(true)
-	f:RegisterForDrag("LeftButton")
-	f:SetScript("OnDragStart", f.StartMoving)
-	f:SetScript("OnDragStop", function(self)
-		self:StopMovingOrSizing()
-		savePosition(self)
-	end)
-	f:Hide()
+	window = f
 
-	local title = f.TitleText
-	if not title then
-		title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		title:SetPoint("TOP", 0, -5)
-	end
-	Theme:EnsureFont(title, GameFontHighlight)
-	title:SetText("PathPack")
+	-- Header
+	local head = CreateFrame("Frame", nil, f)
+	head:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
+	head:SetPoint("TOPRIGHT", f, "TOPRIGHT", -1, -1)
+	head:SetHeight(HEADER_H - 1)
+	head.bg = colorTex(head:CreateTexture(nil, "BACKGROUND"), "panel.head")
+	head.bg:SetAllPoints(head)
+	head.line = colorTex(head:CreateTexture(nil, "BORDER"), "panel.border")
+	head.line:SetPoint("BOTTOMLEFT"); head.line:SetPoint("BOTTOMRIGHT"); head.line:SetHeight(1)
+	f:SetDragHandle(head)
 
-	f.content = CreateFrame("Frame", nil, f)
-	f.content:SetPoint("TOPLEFT", f, "TOPLEFT", PADDING, -34)
-	f.content:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PADDING, -34)
-	f.content:SetHeight(1)
+	head.ring = tintTex(head:CreateTexture(nil, "ARTWORK"), "accent")
+	head.ring:SetTexture(MEDIA .. "Ring")
+	head.ring:SetVertexColor(Theme:Get("accent"))
+	head.ring:SetSize(18, 18)
+	head.ring:SetPoint("LEFT", head, "LEFT", 9, 0)
+	head.mark = newText(head, 8, "accent", true)
+	head.mark:SetPoint("CENTER", head.ring, "CENTER", 0, 0)
+	head.mark:SetText("PP")
+	head.title = newText(head, 13, "text.primary", true)
+	head.title:SetPoint("LEFT", head.ring, "RIGHT", 8, 0)
+	head.title:SetText("PathPack")
+	head.version = newText(head, 11, "text.secondary")
+	head.version:SetPoint("LEFT", head.title, "RIGHT", 7, 0)
+	head.version:SetText("v" .. tostring(PathPack.VERSION))
 
-	f.empty = f.content:CreateFontString(nil, "OVERLAY", "GameFontDisable")
-	Theme:EnsureFont(f.empty, GameFontDisable)
-	f.empty:SetPoint("TOPLEFT", 0, -4)
-	f.empty:SetText("No PathPack modules are loaded.")
+	head.close = CreateFrame("Button", nil, head)
+	head.close:SetSize(20, 20)
+	head.close:SetPoint("RIGHT", head, "RIGHT", -5, 0)
+	head.close.text = newText(head.close, 13, "text.secondary")
+	head.close.text:SetPoint("CENTER", head.close, "CENTER", 0, 1)
+	head.close.text:SetText("x")
+	head.close:SetScript("OnClick", function() f:Hide() end)
+	head.close:SetScript("OnEnter", function(self) setTextStyle(self.text, "text.primary") end)
+	head.close:SetScript("OnLeave", function(self) setTextStyle(self.text, "text.secondary") end)
+	f.head = head
 
-	f.version = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-	Theme:EnsureFont(f.version, GameFontDisableSmall)
-	f.version:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 10)
-	f.version:SetText("v" .. tostring(PathPack.VERSION))
+	-- Nav (left) and content (right)
+	local nav = CreateFrame("Frame", nil, f)
+	nav:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -HEADER_H)
+	nav:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 1, FOOTER_H)
+	nav:SetWidth(NAV_W - 1)
+	nav.line = colorTex(nav:CreateTexture(nil, "BORDER"), "panel.border")
+	nav.line:SetPoint("TOPRIGHT"); nav.line:SetPoint("BOTTOMRIGHT"); nav.line:SetWidth(1)
+	f.nav = nav
+
+	local content = CreateFrame("Frame", nil, f)
+	content:SetPoint("TOPLEFT", nav, "TOPRIGHT", 0, 0)
+	content:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -1, FOOTER_H)
+	f.content = content
+
+	-- Footer
+	local foot = CreateFrame("Frame", nil, f)
+	foot:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 1, 1)
+	foot:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -1, 1)
+	foot:SetHeight(FOOTER_H - 1)
+	foot.line = colorTex(foot:CreateTexture(nil, "BORDER"), "panel.border")
+	foot.line:SetPoint("TOPLEFT"); foot.line:SetPoint("TOPRIGHT"); foot.line:SetHeight(1)
+	f.foot = foot
+
+	foot.reset = createButton(foot, "Reset positions", 112, 20, {
+		tooltip = { "Reset positions", "Moves every PathPack window back to its default spot." },
+	})
+	foot.reset:SetPoint("RIGHT", foot, "RIGHT", -10, 0)
+	foot.reset:SetScript("OnClick", function() Panel:ResetAllPositions() end)
 
 	--@debug@
 	-- Dev builds only (stripped by the packager): opens the copyable session log.
 	if ns.DevLog then
-		local logButton = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-		logButton:SetSize(130, 20)
-		logButton:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 10, 6)
-		logButton:SetText("Copy debug log")
-		logButton:SetScript("OnClick", function() ns.DevLog.Open() end)
-		f.logButton = logButton
+		local log = createButton(foot, "Copy debug log", 146, 20, {
+			dashed = true, textToken = "text.secondary",
+			tooltip = { "Copy debug log", "Opens this session's PathPack log to copy (dev builds only)." },
+		})
+		log.text:ClearAllPoints()
+		log.text:SetPoint("LEFT", log, "LEFT", 10, 0)
+		log.dev = newText(log, 9, "accent", true)
+		log.dev:SetPoint("LEFT", log.text, "RIGHT", 8, 0)
+		log.dev:SetText("DEV")
+		log:SetPoint("LEFT", foot, "LEFT", 10, 0)
+		log:SetAlpha(0.85)
+		log:SetScript("OnClick", function() ns.DevLog.Open() end)
+		foot.log = log
 	end
 	--@end-debug@
 
-	f:SetScript("OnShow", layout)
+	f:SetScript("OnShow", function() refresh() end)
+	f:HookScript("OnHide", hideTooltip)
 
 	-- Close with Escape.
-	if UISpecialFrames then table.insert(UISpecialFrames, "PathPackSettingsFrame") end
+	if UISpecialFrames then table.insert(UISpecialFrames, FRAME_NAME) end
 
-	restorePosition(f)
+	f:RestorePosition()
 	return f
 end
 
-function PathPack:OpenSettings()
-	if not window then window = createWindow() end
+-- PathPack:OpenSettings([pageKey]) opens the window, optionally on a page ("appearance", "windows").
+function PathPack:OpenSettings(pageKey)
+	if not window then createWindow() end
+	if type(pageKey) == "string" then selected = pageKey end
 	window:Show()
 	window:Raise()
+	refresh()
 end
 
 function PathPack:ToggleSettings()
@@ -257,8 +982,43 @@ function PathPack:ToggleSettings()
 	end
 end
 
-ns:OnChanged(function()
-	if window and window:IsShown() then layout() end
+ns:OnChanged(function() refresh() end)
+Panel:OnChanged(function() refresh() end)
+Theme:OnChanged(function()
+	if not window then return end
+	restyleAll()
+	for _, s in ipairs(switches) do updateSwitch(s) end
+	refresh()
+end)
+
+Panel:Describe(KEY, {
+	title = "Settings",
+	order = 10,
+	isShown = function() return window ~= nil and window:IsShown() end,
+	setShown = function(show)
+		if show then PathPack:OpenSettings() elseif window then window:Hide() end
+	end,
+})
+
+---------------------------------------------------------------------------
+-- /pathpack status: Interface section
+---------------------------------------------------------------------------
+ns:AddStatusSection("Interface", function()
+	local lines = {}
+	local id, name = Theme:GetPreset()
+	lines[#lines + 1] = ("Theme preset: %s (%s), saved account-wide"):format(tostring(name), tostring(id))
+	local file = Theme:Get("font.primary")
+	lines[#lines + 1] = ("Font: %s (%s)"):format(Theme:GetFontSource(), tostring(file))
+	lines[#lines + 1] = "Minimap button: " .. (ns.GetMinimapStateText and ns.GetMinimapStateText() or "not loaded")
+	for _, info in ipairs(Panel:GetWindows()) do
+		local s = ns:GetFrameState(info.key)
+		lines[#lines + 1] = ("Window %s: %s, %s, tooltips %s, position %s"):format(info.title,
+			Panel:IsWindowShown(info.key) and "shown" or "hidden",
+			Panel:IsLocked(info.key) and "locked" or "unlocked",
+			Panel:TooltipsEnabled(info.key) and "on" or "off",
+			(s and s.point) and "saved" or "default")
+	end
+	return lines
 end)
 
 ---------------------------------------------------------------------------
@@ -278,7 +1038,7 @@ local function createOptionsPanel()
 	text:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -8)
 	text:SetWidth(520)
 	text:SetJustifyH("LEFT")
-	text:SetText("PathPack's options live in a small pop-out window. You can also open it with /pathpack.")
+	text:SetText("PathPack's options live in their own window. You can also open it with /pathpack or the minimap button.")
 
 	local button = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
 	button:SetSize(200, 24)

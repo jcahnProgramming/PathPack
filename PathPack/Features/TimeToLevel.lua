@@ -331,6 +331,7 @@ local function addLine(label, value)
 end
 
 local function fillTooltip(owner)
+	if not owner:TooltipsEnabled() then return end -- the window's Tooltips switch (settings > Windows)
 	local now = GetTime()
 	GameTooltip:SetOwner(owner, "ANCHOR_NONE")
 	GameTooltip:ClearAllPoints()
@@ -574,4 +575,11 @@ PathPack:RegisterFeature(MODULE_ID, {
 	OnEnable = onEnable,
 	OnDisable = onDisable,
 	GetStatus = getStatus,
+})
+
+ns.Panel:Describe(FEATURE_ID, {
+	title = "Time To Level",
+	order = 20,
+	isShown = function() return PathPack:IsFeatureEnabled(MODULE_ID, FEATURE_ID) end,
+	setShown = function(show) PathPack:SetFeatureEnabled(MODULE_ID, FEATURE_ID, show) end,
 })

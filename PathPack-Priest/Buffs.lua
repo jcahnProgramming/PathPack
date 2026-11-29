@@ -12,6 +12,8 @@
 -- rankLevels are the Forever trainer levels from RXPGuides (Shadow Protection rank 2 is listed as
 -- level 42 there, trained later only to save money). Divine Spirit has no verified level table, so
 -- it uses the client's GetSpellLevelLearned if that answers, else always the highest rank.
+-- PathPack 0.4.0+ lists each buff under Class > Priest in /pathpack with its own on/off switch
+-- ("Include <buff> in the Group Buffs menu and timer grid"); shortName is the label there.
 local _, ns = ...
 if not ns.ok then return end
 
@@ -30,6 +32,7 @@ PathPack:RegisterBuffs(ns.MODULE_ID, {
 	{
 		id = "fortitude",
 		displayName = "Power Word: Fortitude",
+		shortName = "Fortitude", -- settings tree label (PathPack 0.4.0+)
 		single = { 1243, 1244, 1245, 2791, 10937, 10938 },
 		group = { 21562, 21564 }, -- Prayer of Fortitude
 		auraNames = { "Power Word: Fortitude", "Prayer of Fortitude" },
@@ -40,6 +43,7 @@ PathPack:RegisterBuffs(ns.MODULE_ID, {
 	{
 		id = "divineSpirit",
 		displayName = "Divine Spirit",
+		shortName = "Divine Spirit", -- settings tree label (PathPack 0.4.0+)
 		single = { 14752, 14818, 14819, 27841 }, -- talent
 		group = { 27681 }, -- Prayer of Spirit
 		auraNames = { "Divine Spirit", "Prayer of Spirit" },
@@ -48,6 +52,7 @@ PathPack:RegisterBuffs(ns.MODULE_ID, {
 	{
 		id = "shadowProtection",
 		displayName = "Shadow Protection",
+		shortName = "Shadow Protection", -- settings tree label (PathPack 0.4.0+)
 		single = { 976, 10957, 10958 },
 		group = { 27683 }, -- Prayer of Shadow Protection
 		auraNames = { "Shadow Protection", "Prayer of Shadow Protection" },
@@ -58,6 +63,7 @@ PathPack:RegisterBuffs(ns.MODULE_ID, {
 	{
 		id = "innerFire",
 		displayName = "Inner Fire",
+		shortName = "Inner Fire", -- settings tree label (PathPack 0.4.0+)
 		single = { 588, 7128, 602, 1006, 10951, 10952 },
 		auraNames = { "Inner Fire" },
 		selfOnly = true,
@@ -67,6 +73,7 @@ PathPack:RegisterBuffs(ns.MODULE_ID, {
 	{
 		id = "fearWard",
 		displayName = "Fear Ward",
+		shortName = "Fear Ward", -- settings tree label (PathPack 0.4.0+)
 		single = { 6346 }, -- Dwarf priests on Forever; only shows if you know it
 		auraNames = { "Fear Ward" },
 		class = "PRIEST",

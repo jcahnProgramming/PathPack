@@ -8,14 +8,25 @@ Install PathPack plus the class packs you want, for example **PathPack - Priest*
 
 ## Opening the settings
 
+- Click the round **PP** minimap button.
 - Type `/pathpack` (or `/pp`) to open the PathPack window.
 - Or open **Options > AddOns > PathPack** and click **Open PathPack settings**.
 
-The window has one section per installed pack, with a checkbox for each feature. Hover a checkbox
-for a description. Changes apply immediately and are saved per character. Packs for other classes
-appear greyed out as "Not available on this character".
+The settings window has a navigation list on the left and a page on the right. Drag it by its
+header; Escape or the x closes it. The list only shows what applies to this character:
 
-The **General** section comes first, followed by one section per class pack.
+| Section | Pages |
+| --- | --- |
+| **General** | Time To Level, Group Buffs, Minimap Button |
+| **Race** | one group per race, e.g. **Undead** → Dark Sacrifice Guard. Hidden when no race feature applies to you. |
+| **Class** | one group per class pack, e.g. **Priest** → Fortitude, Divine Spirit, Shadow Protection, Inner Fire, Fear Ward. Packs for other classes appear greyed out as "Not available on this character". |
+| **Interface** | Appearance (theme presets), Windows (every PathPack window) |
+
+Each feature page has the feature's description, an **Enabled** switch and the feature's own
+options. Changes apply immediately. They're saved per character, except the theme and the minimap
+button, which are account-wide.
+
+The footer has **Reset positions**, which moves every PathPack window back to its default spot.
 
 ## General features
 
@@ -37,7 +48,19 @@ A small window showing how long until your next level, for example `TTL: 1h 23m`
 - If the game ever hides your XP from addons (a "secret value"), the window shows `--`.
   `/pathpack status` reports this.
 
-### Group Buffs: Menu (on by default)
+### Group Buffs (on by default)
+
+Two windows: the buff **menu** (cast from it) and the **timer grid** (time left). The Group Buffs
+page in the settings has:
+
+- **Enabled**: the whole feature, menu and grid.
+- **Show timer grid**: the timer window (green > 25% · yellow 5–25% · red < 5%).
+- **Fade out-of-range players** in the menu (on by default).
+
+Each buff also has its own switch under **Class** (for example Class → Priest → Fortitude). A buff
+that's switched off disappears from the menu and the grid.
+
+#### The menu
 
 Type `/pathpack buffs` (or `/pp buffs`) to open a window listing **Self**, then your **Party**,
 or your **Raid Group 1-8** (your own group first). Each row is a class-colored name followed by
@@ -53,7 +76,8 @@ only on the Self row.
   too.
 - Click a **name** to cast that player's first missing buff. Shift-click a name to cast their
   first buff (in column order), even if it's active. One click casts one spell.
-- Offline and dead players are greyed out. Players out of range are faded.
+- Offline and dead players are greyed out. Players out of range are faded, unless you turn off
+  "Fade out-of-range players".
 - If the target is too low level for your highest rank, the highest rank they can receive is cast
   (target level must be at least the rank's level minus 10). This only happens for buffs whose rank
   levels are known; otherwise the highest rank is cast. `/pathpack status` shows which method each
@@ -63,7 +87,7 @@ only on the Self row.
   is waiting. Opening, closing and moving the window also wait until combat ends.
 - Close it with Escape or the x in the corner. Drag it to move it; the position is saved per character.
 
-### Group Buffs: Timers (on by default)
+#### The timer grid ("Show timer grid", on by default)
 
 A small window with one row per group member (same order as the menu) and how long each buff has
 left: `24m`, `45s`. It's display only; cast from the menu.
@@ -93,8 +117,55 @@ It's shown whenever at least one buff from your class packs is known, including 
 once per second. If the game hides buff timings from addons but still lets its widgets show them,
 the cells are drawn by the game itself, so they keep counting down.
 
-If no class pack has registered buffs, or you know none of them, both features stay quiet.
+In combat, PathPack doesn't call `C_UnitAuras.GetAuraDuration` either: on Forever it errors there.
+The game-drawn countdown is only used out of combat.
+
+If no class pack has registered buffs, or you know none of them, both windows stay quiet.
 `/pathpack status` says why.
+
+### Minimap Button (on by default)
+
+A round **PP** button on the minimap ring, tinted with the theme's accent color.
+
+- Click it to open or close the settings. Drag it to move it around the ring.
+- **Enabled** shows or hides it. **Lock to minimap ring** stops it from being dragged.
+- Its position, lock and hidden state are saved account-wide (`PathPackDB.minimap`).
+- If the game has an addon compartment (the addons drop-down by the minimap), PathPack is listed
+  there too.
+- Its tooltip follows the **Settings** window's Tooltips switch on the Windows page.
+
+## Interface
+
+### Appearance: theme presets
+
+Pick one of five presets. Every PathPack window re-skins at once, and the choice is saved
+account-wide, so it survives `/reload` and applies to all your characters. Status colors (buff
+timer green/yellow/red/gray) are the same in every preset.
+
+| Preset | Look |
+| --- | --- |
+| **Dark** (default) | translucent black, teal accent |
+| **Alliance** | deep blue, gold accent |
+| **Horde** | dark red, bronze accent |
+| **Light** | parchment, brown accent |
+| **Class** | near-black, your class color as the accent (white/silver for priests) |
+
+Text uses the **Expressway** font when ElvUI (or another addon) has registered it with
+LibSharedMedia, otherwise the normal game font. `/pathpack status` shows which one is in use.
+
+### Windows
+
+One row per PathPack window: Settings, Time To Level, Group Buffs menu, Group Buffs timers (and
+Debug log in dev builds).
+
+| Column | What it does |
+| --- | --- |
+| **Show** | Shows or hides the window. For Time To Level and the timer grid this is the same as the feature's switch. |
+| **Lock** | A locked window can't be dragged. |
+| **Tooltips** | Turns that window's hover tooltips on or off. This is the only tooltip setting. |
+| **Reset** | Moves that window back to its default position. |
+
+Positions, locks and tooltip settings are saved per character.
 
 ## Slash commands
 
@@ -156,8 +227,8 @@ frame:SetScript("OnEvent", function(_, event, ...) --[[ do the thing ]] end)
 
 ns.PathPack:RegisterFeature("Mage", {
     id = "myFeature",                 -- stable; used as the saved-settings key
-    name = "My Feature",              -- checkbox label
-    description = "What it does.",    -- checkbox tooltip
+    name = "My Feature",              -- page title and tree label
+    description = "What it does.",    -- shown on the feature's settings page
     defaultEnabled = true,
     OnEnable = function()
         frame:RegisterEvent("PLAYER_TARGET_CHANGED")
@@ -172,11 +243,39 @@ ns.PathPack:RegisterFeature("Mage", {
 })
 ```
 
+Optional fields that place the feature in the settings window (since 0.4.0, additive; older
+cores ignore them):
+
+```lua
+ns.PathPack:RegisterFeature("Mage", {
+    id = "myFeature",
+    name = "My Feature",
+    category = "class",          -- "general", "race" or "class" (default: "class" in a class module)
+    group = "Mage",              -- group label in the tree (default for "class": the module name)
+    races = { "Gnome" },         -- "race" features: only listed for these UnitRace file tokens
+    navName = "Short label",     -- tree label (default: name)
+    options = {                  -- switches on the feature's page
+        { key = "loud", label = "Play a sound", sub = "Optional second line", default = true,
+          OnChange = function(value) end },
+    },
+    info = "Text for an info box at the bottom of the page.",
+    -- parent = "otherFeatureId", optionLabel = "...", optionSub = "...":
+    --   shown as a switch on the parent's page; runs only while the parent is enabled
+    -- storage = "account": the enabled state is saved account-wide (PathPackDB)
+    ...
+})
+```
+
+Option values are saved per character (`PathPackCharDB.options`) and read with
+`PathPack:GetFeatureOption(moduleId, featureId, key)`. `SetFeatureOption` saves one and calls its
+`OnChange`. An option can provide its own `get`/`set` functions instead.
+
 How features are run:
 
 - After login, `OnEnable` is called for every enabled feature of every module available to the
-  current character. Features of a module whose `class` doesn't match are never enabled.
-- Toggling a checkbox calls `OnEnable` / `OnDisable` straight away. `OnDisable` must undo
+  current character. Features of a module whose `class` doesn't match are never enabled. A
+  feature with a `parent` only runs while its parent is enabled.
+- Flipping its Enabled switch calls `OnEnable` / `OnDisable` straight away. `OnDisable` must undo
   everything the feature changed.
 - State is saved in `PathPackCharDB.modules[moduleId][featureId]`. Missing keys fall back to
   `defaultEnabled`. Settings for packs that aren't loaded are kept.
@@ -232,6 +331,9 @@ end
   1 of 20 charges counts as critical. Max is the highest count seen since the buff was last
   applied. The time left is still tracked, and the cell's tooltip shows both ("18 charges, 8m
   left"). The cell goes gray when the time runs out.
+- Each definition is also registered as a feature of its module (id `buff_<id>`, category
+  `"class"`, on by default), so it gets its own switch in the settings tree. An optional
+  `shortName` (since 0.4.0) is its label there.
 - The illustrative IDs above are not verified; resolve real IDs for the client you target.
 
 ### Movable windows: `PathPack.Panel` (API 2)
@@ -251,7 +353,27 @@ panel:Show()
 The panel has a `panel.background` fill and a 1px `panel.border` edge, re-applied when the theme
 changes. Left-drag moves it, it is clamped to the screen, and the position is saved per
 character. `PathPack.Panel.ApplyFont(fontString, token, sizeDelta)` applies a font token with a
-safe fallback. The Time To Level window, the buff menu and the timer window all use it.
+safe fallback. The settings window, the Time To Level window, the buff menu, the timer window and
+the dev log all use it.
+
+Since 0.4.0:
+
+```lua
+panel:SetDragHandle(header)          -- only `header` starts a drag
+if panel:TooltipsEnabled() then ... end  -- check before showing any hover tooltip
+
+-- List the window on the settings Windows page (Show / Lock / Tooltips / Reset):
+PathPack.Panel:Describe("myWindow", {
+    title = "My Window",
+    order = 50,
+    isShown = function() return panel:IsShown() end,
+    setShown = function(show) panel:SetShown(show) end,
+})
+```
+
+A locked panel (`Panel:SetLocked(key, true)`) ignores drags. `Panel:ResetPosition(key)` and
+`Panel:ResetAllPositions()` move windows back to their defaults. Lock and tooltip state are saved in
+`PathPackCharDB.frames[key]` next to the position.
 
 ## Theme tokens
 
@@ -263,13 +385,24 @@ frame.bg:SetColorTexture(Theme:Get("panel.background"))  -- r, g, b, a
 text:SetFont(Theme:Get("font.primary"))                   -- file, size, flags
 ```
 
-| Token | Kind | Default |
-| --- | --- | --- |
-| `panel.background` | color | black at 50% opacity |
-| `panel.border` | color | dark gray (0.2, 0.2, 0.2, 0.9) |
-| `text.primary` | color | white |
-| `text.secondary` | color | light gray (0.75) |
-| `font.primary` | font | the default game font (`GameFontHighlight`) |
+Token values come from three layers, highest first: overrides (`Theme:Set` / `Theme:Apply`), the
+active preset (`Theme:SetPreset`), and the defaults (the Dark preset).
+
+| Token | Kind | Preset key | Dark default |
+| --- | --- | --- | --- |
+| `panel.background` | color | bg | rgba(0,0,0,0.5) |
+| `panel.border` | color | border | #3a3a3a |
+| `panel.head` | color | head | rgba(255,255,255,0.04): window header strip |
+| `text.primary` | color | text | #ffffff |
+| `text.secondary` | color | text2 | #b8b8b8 |
+| `accent` | color | accent | #3fc1c9 |
+| `accent.soft` | color | accentSoft | rgba(63,193,201,0.16): selected nav item, active card |
+| `accent.on` | color | onAccent | #06191a: text and knobs on an accent fill |
+| `field` | color | field | rgba(255,255,255,0.06): buttons, inputs, info boxes |
+| `field.border` | color | fieldBorder | #4a4a4a |
+| `switch.off` | color | off | rgba(255,255,255,0.16): switch track when off |
+| `row.line` | color | rowLine | rgba(255,255,255,0.06): row separators |
+| `font.primary` | font | | Expressway via LibSharedMedia at 12, or the game font (`GameFontHighlight`) |
 | `buff.good` | color | green: buff timer with more than 25% left |
 | `buff.warn` | color | yellow: 5% to 25% left |
 | `buff.critical` | color | red: less than 5% left |
@@ -277,7 +410,22 @@ text:SetFont(Theme:Get("font.primary"))                   -- file, size, flags
 | `buff.unknown` | color | neutral blue-gray: state hidden (secret aura data) |
 | `buff.estimated` | color | light gray: "estimated" timer marker (dimmed text and a corner dot) while counting down from a snapshot in combat |
 
-A future theme overrides token values without touching feature code:
+The `buff.*` status colors are the same in every preset.
+
+Presets (Alliance, Horde, Light and Class values are in `Core/Theme.lua`):
+
+```lua
+PathPack.Theme:GetPresets()          -- { { id = "dark", name = "Dark" }, ... }
+PathPack.Theme:GetPreset()           -- "dark", "Dark"
+PathPack.Theme:SetPreset("horde")    -- applies live, saves PathPackDB.theme
+PathPack.Theme:GetPresetTokens("light") -- { [token] = { r, g, b, a } } for previews
+PathPack.Theme:GetFontSource()       -- "Expressway via LibSharedMedia" or the fallback reason
+```
+
+The Class preset's `accent` is the player's class color (`C_ClassColor` / `RAID_CLASS_COLORS`)
+and `accent.soft` is the same color at 13% opacity.
+
+Overrides change token values on top of the preset without touching feature code:
 
 ```lua
 PathPack.Theme:Apply({
@@ -286,7 +434,7 @@ PathPack.Theme:Apply({
     ["font.primary"]     = { "Fonts\\ARIALN.TTF", 13, "OUTLINE" },
 })
 PathPack.Theme:Set("panel.border", 0.4, 0.3, 0.1, 1)  -- one token
-PathPack.Theme:Reset()                                 -- back to the defaults
+PathPack.Theme:Reset()                                 -- drop overrides (the preset stays)
 ```
 
 Windows that use tokens register `PathPack.Theme:OnChanged(fn)` and re-read their tokens when it
@@ -304,5 +452,22 @@ safe built-in font if the token is missing or `SetFont` fails. For template font
 
 General features live in `PathPack/Features/`, one file per feature, listed in `PathPack.toc` after
 the Core files. They register with the core's own module:
-`PathPack:RegisterFeature("General", { ... })`. Window positions are stored in
-`PathPackCharDB.frames[featureId]` (`timeToLevel`, `groupBuffsMenu`, `groupBuffsTimers`).
+`PathPack:RegisterFeature("General", { ... })`. Window state (position, lock, tooltips) is stored in
+`PathPackCharDB.frames[key]` (`settings`, `timeToLevel`, `groupBuffsMenu`, `groupBuffsTimers`,
+`devLog`).
+
+## Saved variables
+
+| Variable | Scope | Holds |
+| --- | --- | --- |
+| `PathPackCharDB` | per character | feature on/off, feature options, window positions/locks/tooltips, debug flag |
+| `PathPackDB` | account-wide (0.4.0) | theme preset, minimap button (`hide`, `lock`, `minimapPos`), features with `storage = "account"` |
+
+## Embedded libraries
+
+`PathPack/Libs` embeds LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0 (minimap
+button) and LibSharedMedia-3.0 (Expressway lookup), loaded by `Libs/Libs.xml` before the Core
+files. They were copied unchanged from other installed addons (no downloads). Versions, sources and
+licenses are listed in [Libs/LICENSES.md](Libs/LICENSES.md), and the license files that shipped
+with them are kept next to them. `PathPack/Media` holds two small generated textures (a circle for
+the minimap icon and the "PP" ring). No font is bundled.

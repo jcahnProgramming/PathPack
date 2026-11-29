@@ -1,11 +1,19 @@
--- PathPack core: per-character saved state.
+-- PathPack core: saved state.
 --
--- PathPackCharDB layout:
+-- PathPackCharDB (per character):
 --   {
 --     modules = { [moduleId] = { [featureId] = true|false } },
---     window  = { point, relativePoint, x, y },   -- settings window position
---     frames  = { [key] = { point, relativePoint, x, y } },  -- positions of feature windows
+--     options = { [moduleId] = { [featureId] = { [key] = value } } },  -- feature options (0.4.0)
+--     frames  = { [key] = { point, relativePoint, x, y, locked, tooltips } },  -- Panel windows
+--     window  = { ... },   -- settings window position before 0.4.0 (migrated to frames.settings)
 --     debug   = true|false|nil,                    -- nil means default (on in 0.x)
+--   }
+--
+-- PathPackDB (account-wide, 0.4.0):
+--   {
+--     theme   = "dark" | "alliance" | "horde" | "light" | "class",
+--     minimap = { hide, lock, minimapPos, showInCompartment },  -- LibDBIcon's db table
+--     modules = { [moduleId] = { [featureId] = true|false } },  -- features with storage = "account"
 --   }
 --
 -- Missing keys fall back to the feature's defaultEnabled. State for modules that aren't
@@ -18,40 +26,82 @@ ns.dbLoaded = false
 local function ensureDB()
 	if type(PathPackCharDB) ~= "table" then PathPackCharDB = {} end
 	if type(PathPackCharDB.modules) ~= "table" then PathPackCharDB.modules = {} end
+	if type(PathPackCharDB.options) ~= "table" then PathPackCharDB.options = {} end
 	if type(PathPackCharDB.window) ~= "table" then PathPackCharDB.window = {} end
 	if type(PathPackCharDB.frames) ~= "table" then PathPackCharDB.frames = {} end
 	return PathPackCharDB
 end
 
+local function ensureAccountDB()
+	if type(PathPackDB) ~= "table" then PathPackDB = {} end
+	if type(PathPackDB.theme) ~= "string" then PathPackDB.theme = "dark" end
+	if type(PathPackDB.minimap) ~= "table" then PathPackDB.minimap = {} end
+	if type(PathPackDB.modules) ~= "table" then PathPackDB.modules = {} end
+	return PathPackDB
+end
+
+-- The settings window became a Panel in 0.4.0: its old position moves to frames.settings once.
+local function migrate(db)
+	local old = db.window
+	if old and old.point and type(db.frames.settings) ~= "table" then
+		db.frames.settings = { point = old.point, relativePoint = old.relativePoint, x = old.x, y = old.y }
+	end
+end
+
 ns:On("ADDON_LOADED", function(_, name)
 	if name ~= ADDON_NAME then return end
-	ensureDB()
+	migrate(ensureDB())
+	ensureAccountDB()
 	ns.dbLoaded = true
 end)
 
+local function moduleTable(storage)
+	if storage == "account" then return ensureAccountDB().modules end
+	return ensureDB().modules
+end
+
 -- Returns the saved boolean for a feature, or nil when nothing valid is saved.
-function ns:GetSaved(moduleId, featureId)
+-- storage: nil (per character) or "account".
+function ns:GetSaved(moduleId, featureId, storage)
 	if not ns.dbLoaded then return nil end
-	local moduleState = PathPackCharDB.modules[moduleId]
+	local moduleState = moduleTable(storage)[moduleId]
 	if type(moduleState) ~= "table" then return nil end
 	local value = moduleState[featureId]
 	if type(value) == "boolean" then return value end
 	return nil
 end
 
-function ns:SetSaved(moduleId, featureId, enabled)
+function ns:SetSaved(moduleId, featureId, enabled, storage)
 	if not ns.dbLoaded then return end
-	local modules = ensureDB().modules
+	local modules = moduleTable(storage)
 	if type(modules[moduleId]) ~= "table" then modules[moduleId] = {} end
 	modules[moduleId][featureId] = enabled and true or false
 end
 
-function ns:GetWindowState()
+-- Feature options (per character). Returns nil when nothing is saved.
+function ns:GetOption(moduleId, featureId, key)
 	if not ns.dbLoaded then return nil end
-	return ensureDB().window
+	local m = ensureDB().options[moduleId]
+	local f = type(m) == "table" and m[featureId]
+	if type(f) ~= "table" then return nil end
+	return f[key]
 end
 
--- Position table for a feature window (e.g. "timeToLevel"), created on first use.
+function ns:SetOption(moduleId, featureId, key, value)
+	if not ns.dbLoaded then return end
+	local options = ensureDB().options
+	if type(options[moduleId]) ~= "table" then options[moduleId] = {} end
+	if type(options[moduleId][featureId]) ~= "table" then options[moduleId][featureId] = {} end
+	options[moduleId][featureId][key] = value
+end
+
+-- Account-wide table (PathPackDB), or nil before SavedVariables are loaded.
+function ns:GetAccountDB()
+	if not ns.dbLoaded then return nil end
+	return ensureAccountDB()
+end
+
+-- State table for a Panel window (e.g. "timeToLevel"), created on first use.
 -- Returns nil before SavedVariables are loaded.
 function ns:GetFrameState(key)
 	if not ns.dbLoaded then return nil end

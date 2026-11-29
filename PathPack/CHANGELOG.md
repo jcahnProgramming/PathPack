@@ -3,6 +3,42 @@
 All notable changes to PathPack (core) are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.4.0]
+
+### Added
+- **New settings window** (replaces the old checkbox list): 640 x 440, drag it by its header, Escape closes it, and the position is saved per character (the old position is carried over).
+  - Header: a round "PP" mark, the title, the version from the .toc, and a close button.
+  - Left navigation with four sections, built from what this character actually has:
+    - **General**: Time To Level, Group Buffs, Minimap Button
+    - **Race**: Undead → Dark Sacrifice Guard (only for races a feature applies to)
+    - **Class**: Priest → Fortitude, Divine Spirit, Shadow Protection, Inner Fire, Fear Ward. Packs for other classes appear greyed as "Not available on this character".
+    - **Interface**: Appearance, Windows
+  - Feature pages: name, description, an **Enabled** switch, and the feature's own options. Group Buffs has "Show timer grid", "Fade out-of-range players" and a click/shift-click hint. Minimap Button has "Lock to minimap ring".
+  - Flat switches built from textures (real buttons; click the row or the switch).
+  - Footer: **Reset positions** (every window) and, in dev builds only, **Copy debug log**.
+  - The Blizzard **Options > AddOns > PathPack** page and its "Open PathPack settings" button are still there.
+- **Theme presets** (Interface → Appearance): **Dark** (default), **Alliance**, **Horde**, **Light** and **Class** (accent = your class color). Each card shows a small preview. Clicking a card re-skins every open PathPack window right away. The choice is saved account-wide and survives `/reload`. Status colors (`buff.*`) are the same in every preset.
+  - New theme tokens: `panel.head`, `accent`, `accent.soft`, `accent.on`, `field`, `field.border`, `switch.off`, `row.line`. `panel.background`, `panel.border`, `text.primary` and `text.secondary` now come from the preset.
+  - `PathPack.Theme:GetPresets()`, `GetPreset()`, `SetPreset(id)`, `GetPresetTokens(id)`, `GetFontSource()`. `Theme:Set`/`Apply` overrides still win over the preset, and `Theme:Reset()` drops them.
+- **Expressway font**: `font.primary` is LibSharedMedia's "Expressway" (registered by ElvUI) when it's available, otherwise the game font. No font file is bundled. If ElvUI registers it after PathPack loads, PathPack switches to it at once (`LibSharedMedia_Registered`).
+- **Windows page** (Interface → Windows): one row per PathPack window (Settings, Time To Level, Group Buffs menu, Group Buffs timers, and Debug log in dev builds), each with **Show**, **Lock** (a locked window can't be dragged), **Tooltips** and **Reset** (position).
+  - The Tooltips switch is the only tooltip setting. Every window checks its own switch before showing a hover tooltip. The minimap button follows the Settings window's switch.
+- **Minimap button**: a round "PP" button tinted with the theme's accent (LibDataBroker-1.1 + LibDBIcon-1.0). Click it to open or close the settings; drag it around the minimap. The Minimap Button page has **Enabled** (show/hide) and **Lock to minimap ring**. Its position, lock and hidden state are saved account-wide. If the client has an addon compartment, PathPack is added there too.
+- **Per-buff switches**: each buff a class pack registers is listed under Class → its class with an on/off switch ("Include … in the Group Buffs menu and timer grid", on by default). A buff that's switched off disappears from the menu and the timer grid.
+- `RegisterFeature` accepts optional settings-tree metadata (additive, `API_VERSION` stays 2): `category` (`"general"`, `"race"`, `"class"`; the default is `"class"` in a class module and `"general"` otherwise), `group`, `races`, `navName`, `parent`, `optionLabel`, `optionSub`, `options`, `info` and `storage = "account"`. New helpers: `PathPack:GetFeatureOption` and `SetFeatureOption`. `RegisterBuffs` definitions accept `shortName` (the label in the tree).
+- `PathPack.Panel`: `Panel:Describe(key, info)` (Windows page entry), `panel:SetDragHandle(frame)`, `panel:TooltipsEnabled()`, `Panel:IsLocked`/`SetLocked`, `Panel:TooltipsEnabled`/`SetTooltipsEnabled`, `Panel:ResetPosition`/`ResetAllPositions`.
+- New account-wide SavedVariables `PathPackDB` (theme and minimap button). Window positions stay per character. Feature options are saved per character in `PathPackCharDB.options`.
+- Embedded libraries in `PathPack/Libs` (loaded by `Libs/Libs.xml` before Core): LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0 and LibSharedMedia-3.0. See `Libs/LICENSES.md`.
+- `/pathpack status`: the active theme preset, the font source (Expressway via LibSharedMedia or the fallback), the minimap button state, every window's shown/locked/tooltips/position state, and each feature's category and group.
+
+### Changed
+- **Group Buffs** is one entry now. "Group Buffs: Menu" became **Group Buffs** (Enabled), and "Group Buffs: Timers" became its **Show timer grid** switch. The saved settings carry over (same feature IDs). The timer grid now only runs while Group Buffs is enabled.
+- Out-of-range fading in the buff menu can be turned off ("Fade out-of-range players", on by default).
+- Theme changes (presets, the late Expressway switch) re-skin every PathPack window, the dev log included. In combat, the buff menu only recolors and re-fonts; its size and anchors still change only after `PLAYER_REGEN_ENABLED`.
+
+### Fixed
+- **No `GetAuraDuration` error in combat.** On Forever, `C_UnitAuras.GetAuraDuration` errors in combat ("Auras cannot be accessed when secret while tainted"). Group Buffs now skips it entirely from `PLAYER_REGEN_DISABLED` until `PLAYER_REGEN_ENABLED` (and during combat lockdown), like the other aura reads. The timer grid's widget path (duration objects) is only used out of combat; in combat the cells count down from snapshots. Status counts how many calls were skipped.
+
 ## [0.3.3]
 
 ### Fixed

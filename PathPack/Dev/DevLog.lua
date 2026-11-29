@@ -136,6 +136,8 @@ end
 ---------------------------------------------------------------------------
 -- Copy window
 ---------------------------------------------------------------------------
+local buttons = {}
+
 local function makeButton(parent, label, onClick)
 	local Theme = PathPack.Theme
 	local b = CreateFrame("Button", nil, parent)
@@ -151,6 +153,7 @@ local function makeButton(parent, label, onClick)
 	b:SetScript("OnClick", onClick)
 	b:SetScript("OnEnter", function(self) self.bg:SetColorTexture(Theme:Get("text.secondary")) self.bg:SetAlpha(0.35) end)
 	b:SetScript("OnLeave", function(self) self.bg:SetColorTexture(Theme:Get("panel.border")) self.bg:SetAlpha(1) end)
+	buttons[#buttons + 1] = b
 	return b
 end
 
@@ -278,6 +281,22 @@ local function createWindow()
 
 	window = f
 	f:RestorePosition()
+	-- Re-skin on theme changes (presets, late Expressway registration).
+	Theme:OnChanged(function()
+		Theme:ApplyFont(f.title, "font.primary")
+		f.title:SetTextColor(Theme:Get("text.primary"))
+		Theme:ApplyFont(f.edit, "font.primary", -2)
+		f.edit:SetTextColor(Theme:Get("text.primary"))
+		Theme:ApplyFont(f.info, "font.primary", -2)
+		f.info:SetTextColor(Theme:Get("text.secondary"))
+		Theme:ApplyFont(f.hint, "font.primary")
+		f.hint:SetTextColor(Theme:Get("buff.warn"))
+		for _, b in ipairs(buttons) do
+			b.bg:SetColorTexture(Theme:Get("panel.border"))
+			Theme:ApplyFont(b.text, "font.primary", -1)
+			b.text:SetTextColor(Theme:Get("text.primary"))
+		end
+	end)
 	return f
 end
 
@@ -300,6 +319,12 @@ ns.DevLog = {
 		window:Raise()
 		selectAll()
 	end,
+	Close = function()
+		if window then window:Hide() end
+	end,
+	IsShown = function()
+		return window ~= nil and window:IsShown()
+	end,
 	Clear = function()
 		wipe(lines)
 		dropped = 0
@@ -308,4 +333,17 @@ ns.DevLog = {
 	Add = add,
 	GetLines = function() return lines end,
 }
+
+-- Listed on the settings Windows page (Panel loads after this file, so wait for login).
+ns:On("PLAYER_LOGIN", function()
+	if not ns.Panel then return end
+	ns.Panel:Describe("devLog", {
+		title = "Debug log (dev)",
+		order = 90,
+		isShown = ns.DevLog.IsShown,
+		setShown = function(show)
+			if show then ns.DevLog.Open() else ns.DevLog.Close() end
+		end,
+	})
+end)
 --@end-debug@

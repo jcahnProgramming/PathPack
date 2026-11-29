@@ -895,7 +895,13 @@ end
 PathPack:RegisterFeature(MODULE_ID, {
 	id = FEATURE_ID,
 	name = "Dark Sacrifice Guard",
-	description = "Grays out Dark Sacrifice when casting it would kill you. Visual reminder only; it can't block the cast.",
+	description = "Grays out Dark Sacrifice when casting it would kill you. Visual only; it can't block the cast.",
+	-- Settings tree (PathPack 0.4.0+; older cores ignore these): an Undead racial, listed under
+	-- Race > Undead. Still registered in the Priest module, so it stays class-gated to PRIEST and
+	-- keeps its saved state (Priest / darkSacrificeGuard).
+	category = "race",
+	group = "Undead",
+	races = { "Scourge", "Undead" }, -- UnitRace file token ("Scourge" on retail-era clients)
 	defaultEnabled = true,
 	OnEnable = OnEnable,
 	OnDisable = OnDisable,

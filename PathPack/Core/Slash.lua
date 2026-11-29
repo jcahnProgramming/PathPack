@@ -1,7 +1,7 @@
 -- PathPack core: slash commands.
 --   /pathpack            open/close the settings window
 --   /pathpack status     print every module/feature and their debug status
---   /pathpack buffs      open/close the group buff menu (Group Buffs: Menu feature)
+--   /pathpack buffs      open/close the group buff menu (Group Buffs feature)
 --   /pathpack reload     ReloadUI()
 --   /pathpack debug      toggle debug messages
 --   /pathpack help       list commands
@@ -32,7 +32,10 @@ local function printStatus()
 			local enabled = PathPack:IsFeatureEnabled(moduleId, featureId)
 			local text = enabled and "|cff40ff40enabled|r" or "|cffff4040disabled|r"
 			if enabled and not feature.active then text = text .. " (not running)" end
-			ns.Output(("    %s: %s"):format(feature.name, text))
+			local where = feature.parent and ("switch on " .. tostring(module.features[feature.parent] and module.features[feature.parent].name or feature.parent))
+				or (tostring(feature.category) .. (feature.group and (" / " .. feature.group) or ""))
+			if feature.storage == "account" then where = where .. ", account-wide" end
+			ns.Output(("    %s |cff888888[%s]|r: %s"):format(feature.name, where, text))
 			if feature.GetStatus then
 				local ok, lines = pcall(feature.GetStatus, feature.def)
 				if not ok then

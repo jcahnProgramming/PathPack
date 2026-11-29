@@ -56,6 +56,22 @@ end
 -- PathPack:RegisterFeature(moduleId, { id, name, description, defaultEnabled, OnEnable, OnDisable, GetStatus })
 -- OnEnable/OnDisable/GetStatus are called with the feature definition table as their only argument.
 -- GetStatus (optional) returns an array of strings shown under the feature by /pathpack status.
+--
+-- Optional settings-tree metadata (0.4.0, additive; API_VERSION stays 2):
+--   category = "general" | "race" | "class"   default: "class" in a class module, else "general"
+--   group    = display group in the tree        default: the module name for "class"
+--   races    = { "Scourge", ... }               race file tokens; a "race" feature is only listed
+--                                               for these races (nil = any race)
+--   navName  = shorter label for the tree       default: name
+--   parent   = featureId in the same module: the feature is shown as a switch on the parent's page
+--              (label optionLabel, sub-line optionSub) and only runs while the parent is enabled
+--   options  = { { key, label, sub, default, get = fn(), set = fn(value), OnChange = fn(value) } }
+--              boolean switches on the feature's page; without get/set the value is saved per
+--              character (PathPack:GetFeatureOption / SetFeatureOption)
+--   info     = text for an info box at the bottom of the feature's page
+--   storage  = "account": the enabled state is saved account-wide (PathPackDB) instead of per character
+local CATEGORIES = { general = true, race = true, class = true }
+
 function PathPack:RegisterFeature(moduleId, def)
 	local module = ns.modules[moduleId]
 	if not module then
@@ -76,6 +92,22 @@ function PathPack:RegisterFeature(moduleId, def)
 	if def.GetStatus ~= nil and type(def.GetStatus) ~= "function" then
 		error("PathPack:RegisterFeature: GetStatus must be a function or nil", 2)
 	end
+	if def.category ~= nil and not CATEGORIES[def.category] then
+		error("PathPack:RegisterFeature: category must be \"general\", \"race\", \"class\" or nil", 2)
+	end
+	if def.options ~= nil and type(def.options) ~= "table" then
+		error("PathPack:RegisterFeature: options must be a list or nil", 2)
+	end
+	if def.races ~= nil and type(def.races) ~= "table" then
+		error("PathPack:RegisterFeature: races must be a list of race tokens or nil", 2)
+	end
+
+	local category = def.category or (module.class and "class" or "general")
+	local races
+	if def.races then
+		races = {}
+		for _, race in ipairs(def.races) do races[tostring(race):upper()] = true end
+	end
 
 	local feature = {
 		id = def.id,
@@ -86,6 +118,16 @@ function PathPack:RegisterFeature(moduleId, def)
 		OnEnable = def.OnEnable,
 		OnDisable = def.OnDisable,
 		GetStatus = def.GetStatus, -- optional: returns an array of lines for /pathpack status
+		category = category,
+		group = def.group or (category == "class" and module.name or nil),
+		races = races,
+		navName = def.navName,
+		parent = def.parent,
+		optionLabel = def.optionLabel,
+		optionSub = def.optionSub,
+		options = def.options or {},
+		info = def.info,
+		storage = def.storage == "account" and "account" or nil,
 		def = def,
 		active = false,
 	}
@@ -110,14 +152,67 @@ function PathPack:IsModuleAvailable(moduleId)
 	return module ~= nil and ns:IsModuleAvailable(module)
 end
 
+-- Player race file token, upper case ("SCOURGE"), or nil.
+function ns:PlayerRace()
+	local ok, _, raceFile = pcall(UnitRace, "player")
+	if ok and type(raceFile) == "string" and not PathPack.IsSecret(raceFile) then return raceFile:upper() end
+	return nil
+end
+
+-- True when a feature applies to this character's race (features without `races` always do).
+function ns:RaceMatches(feature)
+	if not feature.races then return true end
+	local race = ns:PlayerRace()
+	return race ~= nil and feature.races[race] == true
+end
+
 -- Saved preference (falls back to defaultEnabled). Independent of class availability.
 function PathPack:IsFeatureEnabled(moduleId, featureId)
 	local module = ns.modules[moduleId]
 	local feature = module and module.features[featureId]
 	if not feature then return false end
-	local saved = ns:GetSaved(moduleId, featureId)
+	local saved = ns:GetSaved(moduleId, featureId, feature.storage)
 	if saved == nil then return feature.defaultEnabled end
 	return saved
+end
+
+-- PathPack:GetFeatureOption(moduleId, featureId, key) -> the option's value (falls back to its default).
+function PathPack:GetFeatureOption(moduleId, featureId, key)
+	local module = ns.modules[moduleId]
+	local feature = module and module.features[featureId]
+	if not feature then return nil end
+	for _, option in ipairs(feature.options) do
+		if option.key == key then
+			if option.get then
+				local ok, value = pcall(option.get)
+				if ok then return value end
+				return option.default
+			end
+			local value = ns:GetOption(moduleId, featureId, key)
+			if value == nil then return option.default end
+			return value
+		end
+	end
+	return ns:GetOption(moduleId, featureId, key)
+end
+
+-- PathPack:SetFeatureOption(moduleId, featureId, key, value): saves it and calls the option's OnChange.
+function PathPack:SetFeatureOption(moduleId, featureId, key, value)
+	local module = ns.modules[moduleId]
+	local feature = module and module.features[featureId]
+	if not feature then return false end
+	local option
+	for _, o in ipairs(feature.options) do
+		if o.key == key then option = o break end
+	end
+	if option and option.set then
+		ns.SafeCall(option.set, value)
+	else
+		ns:SetOption(moduleId, featureId, key, value)
+	end
+	if option and option.OnChange then ns.SafeCall(option.OnChange, value) end
+	ns:NotifyChanged()
+	return true
 end
 
 -- True while the feature's OnEnable has run and OnDisable hasn't.
@@ -130,8 +225,15 @@ end
 ---------------------------------------------------------------------------
 -- Lifecycle
 ---------------------------------------------------------------------------
+-- A child feature (def.parent) only runs while its parent is enabled.
+local function parentAllows(module, feature)
+	if not feature.parent then return true end
+	return module.features[feature.parent] == nil or PathPack:IsFeatureEnabled(module.id, feature.parent)
+end
+
 function ns:ApplyFeature(module, feature)
 	local want = ns.ready and ns:IsModuleAvailable(module) and PathPack:IsFeatureEnabled(module.id, feature.id)
+		and parentAllows(module, feature)
 	if want and not feature.active then
 		feature.active = true
 		ns.SafeCall(feature.OnEnable, feature.def)
@@ -154,8 +256,12 @@ function PathPack:SetFeatureEnabled(moduleId, featureId, enabled)
 	local module = ns.modules[moduleId]
 	local feature = module and module.features[featureId]
 	if not feature then return false end
-	ns:SetSaved(moduleId, featureId, enabled)
+	ns:SetSaved(moduleId, featureId, enabled, feature.storage)
 	ns:ApplyFeature(module, feature)
+	for _, childId in ipairs(module.featureOrder) do
+		local child = module.features[childId]
+		if child.parent == featureId then ns:ApplyFeature(module, child) end
+	end
 	ns:NotifyChanged()
 	return true
 end
