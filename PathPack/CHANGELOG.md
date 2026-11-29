@@ -3,6 +3,16 @@
 All notable changes to PathPack (core) are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.4.1]
+
+### Fixed
+- **No aura API calls at all in combat.** 0.4.0 still called `C_UnitAuras.GetAuraApplicationDisplayCount` once in combat for Inner Fire's charge count, which errored on Forever ("Auras cannot be accessed when secret while tainted by 'PathPack'"). Every aura API call now goes through one guard, `Buffs.AuraCall`, which checks `Buffs:CanReadAuras()` first. That's false from `PLAYER_REGEN_DISABLED` until `PLAYER_REGEN_ENABLED`, during combat lockdown, and for 10 seconds after any aura API error. A blocked call is never attempted. Calls routed through it: `GetAuraDataByIndex`, `GetBuffDataByIndex` and `UnitAura` (the aura scan), `GetAuraDuration` and `GetAuraApplicationDisplayCount`. The timer grid's duration-object rendering checks the same guard.
+- In combat, charge buffs (Inner Fire) show the last known count with the "estimated" marker straight away, without trying the blocked call first.
+
+### Changed
+- **Quieter combat logging**: the "no aura reads" presence summary is logged once per session (on the first combat), not on every fight. The "UNIT_AURA … is secret in combat" lines stay once per session.
+- `/pathpack status` (Group Buffs engine) now shows the aura guard (allowed or blocked right now, with calls, blocked calls and errors per API) and a combat counter: combats seen, combats on snapshot-only (`removedAuraInstanceIDs` never readable) and combats with readable removals.
+
 ## [0.4.0]
 
 ### Added

@@ -83,6 +83,95 @@ local dropSnapshotsOutsideRoster -- defined with the snapshot code below
 local rosterUnitsFor -- defined with the events below
 
 ---------------------------------------------------------------------------
+-- Aura guard (0.4.1): the ONE place PathPack calls any aura API.
+--
+-- On Forever, tainted addon code can't touch auras in combat: every aura API errors with
+-- "Auras cannot be accessed when secret while tainted by 'PathPack'". Buffs:CanReadAuras() is
+-- false from PLAYER_REGEN_DISABLED until PLAYER_REGEN_ENABLED, during InCombatLockdown(), and for
+-- READ_RETRY seconds after any aura API error. Buffs.AuraCall(apiName, ...) checks it before
+-- every call, so a blocked call is never attempted. No other code calls an aura API directly or
+-- evaluates an aura duration object without checking CanReadAuras first.
+---------------------------------------------------------------------------
+local READ_RETRY = 10      -- seconds: out of lockdown, retry aura reads this long after an error
+local readErrorAt          -- GetTime() of the last aura API error; cleared when combat ends
+
+-- Aura APIs by name. Looked up at call time (guarded: clients differ).
+local AURA_APIS = {
+	GetAuraDataByIndex = function() return C_UnitAuras and C_UnitAuras.GetAuraDataByIndex end,
+	GetBuffDataByIndex = function() return C_UnitAuras and C_UnitAuras.GetBuffDataByIndex end,
+	UnitAura = function() return UnitAura end,
+	GetAuraDuration = function() return C_UnitAuras and C_UnitAuras.GetAuraDuration end,
+	GetAuraApplicationDisplayCount = function() return C_UnitAuras and C_UnitAuras.GetAuraApplicationDisplayCount end,
+	GetAuraDataBySpellName = function() return C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName end, -- existence check only (not used)
+}
+local guardStats = {}      -- [apiName] = { calls, blocked, errors }
+
+local function canReadAuras()
+	if combatFlag then return false end
+	if InCombatLockdown and InCombatLockdown() then return false end
+	return not (readErrorAt ~= nil and (GetTime() - readErrorAt) < READ_RETRY)
+end
+
+function Buffs:CanReadAuras()
+	return canReadAuras()
+end
+
+-- Buffs.HasAuraApi(apiName): the client has it (no call is made).
+function Buffs.HasAuraApi(apiName)
+	local get = AURA_APIS[apiName]
+	return get ~= nil and type(get()) == "function"
+end
+
+local function guardStat(apiName)
+	local s = guardStats[apiName]
+	if not s then
+		s = { calls = 0, blocked = 0, errors = 0 }
+		guardStats[apiName] = s
+	end
+	return s
+end
+
+local function packResults(ok, ...)
+	return ok, select("#", ...), { ... }
+end
+
+-- Buffs.AuraCall(apiName, ...) -> true, results... | false, reason ("blocked", "missing" or the error).
+-- An error starts the READ_RETRY cooldown, so nothing touches auras again for a while.
+function Buffs.AuraCall(apiName, ...)
+	local s = guardStat(apiName)
+	if not canReadAuras() then
+		s.blocked = s.blocked + 1
+		return false, "blocked"
+	end
+	local get = AURA_APIS[apiName]
+	local fn = get and get()
+	if type(fn) ~= "function" then return false, "missing" end
+	s.calls = s.calls + 1
+	local ok, n, results = packResults(pcall(fn, ...))
+	if not ok then
+		s.errors = s.errors + 1
+		readErrorAt = GetTime()
+		s.lastError = tostring(results[1])
+		ns:Diagnose("auraError:" .. apiName, ("Group Buffs: %s failed (%s); no aura API calls for %ds or until combat ends."):format(
+			apiName, s.lastError, READ_RETRY), "General")
+		return false, s.lastError
+	end
+	return true, unpack(results, 1, n)
+end
+local auraCall = Buffs.AuraCall
+
+-- Status text for the guard.
+function Buffs:GetGuardText()
+	local parts = {}
+	for apiName, s in pairs(guardStats) do
+		parts[#parts + 1] = ("%s %d calls / %d blocked / %d errors"):format(apiName, s.calls, s.blocked, s.errors)
+	end
+	table.sort(parts)
+	return ("aura reads %s now; %s"):format(canReadAuras() and "allowed" or "BLOCKED",
+		#parts > 0 and table.concat(parts, "; ") or "no aura API used yet")
+end
+
+---------------------------------------------------------------------------
 -- Helpers
 ---------------------------------------------------------------------------
 local function notify(reason)
@@ -633,20 +722,23 @@ end
 ---------------------------------------------------------------------------
 -- Aura reading
 ---------------------------------------------------------------------------
--- Returns a function(unit, index) -> aura table (C_UnitAuras style) or nil.
+-- Returns a function(unit, index) -> ok, aura table (C_UnitAuras style) or nil. ok is false when
+-- the aura guard blocked the call or it errored (second value: the reason). Every read goes
+-- through Buffs.AuraCall.
 local function getAuraReader()
-	if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+	if Buffs.HasAuraApi("GetAuraDataByIndex") then
 		auraApiName = "C_UnitAuras.GetAuraDataByIndex"
-		return function(unit, index) return C_UnitAuras.GetAuraDataByIndex(unit, index, "HELPFUL") end
-	elseif C_UnitAuras and C_UnitAuras.GetBuffDataByIndex then
+		return function(unit, index) return auraCall("GetAuraDataByIndex", unit, index, "HELPFUL") end
+	elseif Buffs.HasAuraApi("GetBuffDataByIndex") then
 		auraApiName = "C_UnitAuras.GetBuffDataByIndex"
-		return function(unit, index) return C_UnitAuras.GetBuffDataByIndex(unit, index) end
-	elseif UnitAura then
+		return function(unit, index) return auraCall("GetBuffDataByIndex", unit, index) end
+	elseif Buffs.HasAuraApi("UnitAura") then
 		auraApiName = "UnitAura"
 		return function(unit, index)
-			local name, icon, applications, _, duration, expirationTime, sourceUnit, _, _, spellId = UnitAura(unit, index, "HELPFUL")
-			if name == nil then return nil end
-			return { name = name, icon = icon, applications = applications, duration = duration,
+			local ok, name, icon, applications, _, duration, expirationTime, sourceUnit, _, _, spellId = auraCall("UnitAura", unit, index, "HELPFUL")
+			if not ok then return false, name end
+			if name == nil then return true, nil end
+			return true, { name = name, icon = icon, applications = applications, duration = duration,
 				expirationTime = expirationTime, sourceUnit = sourceUnit, spellId = spellId }
 		end
 	end
@@ -689,7 +781,7 @@ end
 ---------------------------------------------------------------------------
 local snapshots = {}       -- [memberKey] = { [def.key] = snap }
 local widgetDiag = {
-	apiMissing = not (C_UnitAuras and C_UnitAuras.GetAuraDuration),
+	apiMissing = not Buffs.HasAuraApi("GetAuraDuration"),
 	calls = 0, objects = 0, nils = 0, errors = 0, secretID = 0, lastError = nil,
 }
 local reasonStats = {}     -- [reason] = count, why secret-timing entries ended where they did
@@ -733,15 +825,14 @@ local function getDurationObject(unit, instanceID, instanceSecret)
 		return nil
 	end
 	if not instanceSecret and instanceID == nil then return nil end
-	-- Never in combat (0.4.0): it errors on Forever ("Auras cannot be accessed when secret while
-	-- tainted"). Skipped from PLAYER_REGEN_DISABLED until PLAYER_REGEN_ENABLED, and during lockdown.
-	if combatFlag or (InCombatLockdown and InCombatLockdown()) then
+	-- Never while the aura guard blocks (combat, lockdown, error cooldown): it errors on Forever.
+	if not canReadAuras() then
 		widgetDiag.skippedInCombat = (widgetDiag.skippedInCombat or 0) + 1
 		return nil
 	end
 	widgetDiag.calls = widgetDiag.calls + 1
 	if instanceSecret then widgetDiag.secretID = widgetDiag.secretID + 1 end
-	local ok, object = pcall(C_UnitAuras.GetAuraDuration, unit, instanceID)
+	local ok, object = auraCall("GetAuraDuration", unit, instanceID)
 	if not ok then
 		widgetDiag.errors = widgetDiag.errors + 1
 		widgetDiag.lastError = tostring(object)
@@ -951,16 +1042,15 @@ end
 -- restricted is never read as "gone" (those lookups aren't called at all). PLAYER_REGEN_ENABLED
 -- lifts the block and rescans everyone at once.
 ---------------------------------------------------------------------------
-local READ_RETRY = 10      -- seconds: out of lockdown, retry aura reads this long after an error
-local readErrorAt          -- GetTime() of the last aura read error; cleared when combat ends
 local combatMarks = {}     -- [memberKey] = { [def.key] = "removed" | "updated" | "added" }
 local payloadStats = { events = 0, nilInfo = 0, removals = 0, adds = 0, refreshes = 0, fields = {} }
 local combatCount = 0
+-- Per-combat counters for status (0.4.1): the presence summary is logged once per session.
+local combatStats = { snapshotOnly = 0, withRemovals = 0, current = nil }
 
+-- The inverse of the aura guard (Buffs:CanReadAuras), kept for the scan code's readability.
 local function auraAccessBlocked()
-	if combatFlag then return true end
-	if InCombatLockdown and InCombatLockdown() then return true end
-	return readErrorAt ~= nil and (GetTime() - readErrorAt) < READ_RETRY
+	return not canReadAuras()
 end
 Buffs.AuraAccessBlocked = auraAccessBlocked
 
@@ -977,6 +1067,9 @@ local function recordPayload(field, status)
 		payloadStats.fields[field] = f
 	end
 	f[status] = f[status] + 1
+	if field == "removedAuraInstanceIDs" and status == "readable" and combatStats.current then
+		combatStats.current.removalsReadable = true
+	end
 	if status == "secret" then
 		ns:Diagnose("payloadSecret:" .. field, ("Group Buffs: UNIT_AURA %s is secret in combat; %s"):format(field,
 			field == "removedAuraInstanceIDs" and "removals can't be seen, so buffs fall back to snapshot-only (gray when the estimate reaches 0)." or "ignored until combat ends."), "General")
@@ -1187,11 +1280,10 @@ local function scanUnit(unit)
 
 	if exists ~= false and readAura then
 		for index = 1, MAX_AURAS do
-			local ok, aura = pcall(readAura, unit, index)
+			local ok, aura = readAura(unit, index) -- through the aura guard (Buffs.AuraCall)
 			if not ok then
-				-- Access blocked (e.g. combat started between the check and the read): stop
-				-- reading, keep what we know, and don't call aura APIs again until it's lifted.
-				readErrorAt = GetTime()
+				-- Blocked or failed (e.g. combat started between the check and the read): stop
+				-- reading and keep what we know. An error already started the guard's cooldown.
 				recordSecret("<read error>", situation)
 				ns:Diagnose("auraReadError", "Group Buffs: reading auras failed (" .. tostring(aura) .. "); no aura reads until combat ends, timers use snapshots.", "General")
 				scanUnitBlocked(unit)
@@ -1459,6 +1551,15 @@ eventFrame:SetScript("OnEvent", ns.Protect(function(_, event, unit, info)
 		-- Aura access is back: real values replace every snapshot right away.
 		combatFlag = false
 		readErrorAt = nil
+		local current = combatStats.current
+		if current then
+			if current.removalsReadable then
+				combatStats.withRemovals = combatStats.withRemovals + 1
+			else
+				combatStats.snapshotOnly = combatStats.snapshotOnly + 1
+			end
+			combatStats.current = nil
+		end
 		wipe(combatMarks)
 		Buffs:RescanAllNow()
 		-- Lockdown can outlast the event by a moment; make sure a real scan happens.
@@ -1467,7 +1568,9 @@ eventFrame:SetScript("OnEvent", ns.Protect(function(_, event, unit, info)
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		combatFlag = true
 		combatCount = combatCount + 1
-		ns:Diagnose("presence:" .. combatCount, "Group Buffs: combat " .. combatCount .. ": no aura reads; " .. Buffs:GetPresenceCheckText() .. ".", "General")
+		combatStats.current = { removalsReadable = false }
+		-- Once per session (0.4.1); per-combat counts are in /pathpack status.
+		ns:Diagnose("presence", "Group Buffs: first combat this session: no aura reads; " .. Buffs:GetPresenceCheckText() .. ". (Logged once; /pathpack status counts every combat.)", "General")
 		Buffs:RescanAllNow() -- turns live entries into snapshot estimates
 		notify("combatStarted")
 	end
@@ -1613,8 +1716,12 @@ function Buffs:GetStatusLines()
 	if not running then getAuraReader() end -- fills auraApiName
 	add("Aura API: %s; GetAuraDuration: %s; spell-name lookup: not used (GetAuraDataBySpellName %s; found nothing on Forever)",
 		auraApiName,
-		(C_UnitAuras and C_UnitAuras.GetAuraDuration) and "yes" or "no",
-		(C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName) and "exists" or "missing")
+		Buffs.HasAuraApi("GetAuraDuration") and "yes" or "no",
+		Buffs.HasAuraApi("GetAuraDataBySpellName") and "exists" or "missing")
+	add("Aura guard: %s", Buffs:GetGuardText())
+	local inProgress = combatStats.current and 1 or 0
+	add("Combats this session: %d seen, %d snapshot-only (removedAuraInstanceIDs never readable), %d with readable removals%s",
+		combatCount, combatStats.snapshotOnly, combatStats.withRemovals, inProgress > 0 and ", 1 in progress" or "")
 	local checked = {}
 	for situation, n in pairs(checkStats) do checked[#checked + 1] = ("%s: %d"):format(situation, n) end
 	table.sort(checked)

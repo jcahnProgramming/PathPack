@@ -3,6 +3,11 @@
 All notable changes to PathPack - Priest are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.4.1]
+
+### Changed
+- Version bump to match PathPack 0.4.1, which stops the last aura call in combat (Inner Fire's charge count) and logs the combat summary only once per session. No functional changes in this pack.
+
 ## [0.4.0]
 
 ### Changed

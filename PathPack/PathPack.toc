@@ -2,7 +2,7 @@
 ## Title: PathPack
 ## Notes: Shared core for PathPack class packs (settings window, theme presets, minimap button, saved state, feature toggles) plus General features: Time To Level and a group buff menu and timer window.
 ## Author: Path
-## Version: 0.4.0
+## Version: 0.4.1
 ## SavedVariables: PathPackDB
 ## SavedVariablesPerCharacter: PathPackCharDB
 

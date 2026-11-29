@@ -311,6 +311,7 @@ end
 
 -- Renders a duration object through client widgets. Returns true if something visible was drawn.
 local function renderWidget(cell, object)
+	if not Buffs:CanReadAuras() then return false end -- aura guard: never in combat
 	if widget.state == "failed" then return false end
 	if curves then
 		local ok, err = pcall(function()
@@ -412,24 +413,19 @@ local function chargeToken(current, max)
 	return (fraction > WARN_FRACTION and "buff.good") or (fraction > CRITICAL_FRACTION and "buff.warn") or "buff.critical"
 end
 
-local countBlocked = false -- GetAuraApplicationDisplayCount errored in combat: don't call it again in combat
-
+-- Only called while the aura guard allows aura access (renderCharges checks it first). In combat
+-- no attempt is made at all: the last known count is shown, estimated.
 local function setSecretCount(cell, unit, entry)
-	local getCount = C_UnitAuras and C_UnitAuras.GetAuraApplicationDisplayCount
-	local ok, err
 	local id = entry.instanceRaw
-	local lockdown = InCombatLockdown and InCombatLockdown()
 	-- The instance ID may be secret: test IsSecret first, never compare it.
-	if getCount and not (countBlocked and lockdown) and (PathPack.IsSecret(id) or id ~= nil) then
-		ok, err = pcall(function() cell.text:SetText(getCount(unit, id, 1, 999)) end)
-		if ok and hasText(cell.text) then return "SetText(GetAuraApplicationDisplayCount) with a secret count" end
-		if not ok and lockdown then
-			countBlocked = true
-			ns:Diagnose("countBlocked", "Group Buffs timers: GetAuraApplicationDisplayCount is blocked in combat (" .. tostring(err) .. "); charge counts show the last known value, estimated.", MODULE_ID)
+	if Buffs.HasAuraApi("GetAuraApplicationDisplayCount") and (PathPack.IsSecret(id) or id ~= nil) then
+		local ok, count = Buffs.AuraCall("GetAuraApplicationDisplayCount", unit, id, 1, 999)
+		if ok and pcall(cell.text.SetText, cell.text, count) and hasText(cell.text) then
+			return "SetText(GetAuraApplicationDisplayCount) with a secret count"
 		end
 	end
 	if PathPack.IsSecret(entry.chargesRaw) then
-		ok = pcall(cell.text.SetText, cell.text, entry.chargesRaw)
+		local ok = pcall(cell.text.SetText, cell.text, entry.chargesRaw)
 		if ok and hasText(cell.text) then return "SetText(secret " .. tostring(entry.chargeField) .. ")" end
 	end
 	return nil
@@ -453,7 +449,9 @@ local function renderCharges(cell, unit, def, entry)
 		return true
 	end
 	cell.bg:SetVertexColor(Theme:Get(chargeToken(entry.lastCharges, entry.chargeMax)))
-	if entry.chargesSecret then
+	if entry.chargesSecret and not Buffs:CanReadAuras() then
+		countCharge("last known count (combat: no aura calls)")
+	elseif entry.chargesSecret then
 		setText(cell, "")
 		local method = setSecretCount(cell, unit, entry)
 		if method then
@@ -476,9 +474,10 @@ local function renderCharges(cell, unit, def, entry)
 	return true
 end
 
--- Duration objects are only evaluated out of combat (0.4.0).
+-- Duration objects (aura data) are only evaluated while the aura guard allows it (0.4.1:
+-- Buffs:CanReadAuras, the same guard as every aura API call).
 local function widgetAllowed()
-	return not (Buffs.InCombat and Buffs.InCombat())
+	return Buffs:CanReadAuras()
 end
 
 local function renderCell(cell, unit, def)
