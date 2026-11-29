@@ -1,0 +1,49 @@
+# PathPack (monorepo)
+
+PathPack is a family of World of Warcraft addons for WoW Forever. Each top-level folder is its own
+addon and its own CurseForge project:
+
+| Folder | Addon | Role |
+| --- | --- | --- |
+| [PathPack/](PathPack/) | PathPack | Shared core: public API, feature registry, saved settings, settings window, slash commands. No class-specific code. |
+| [PathPack-Priest/](PathPack-Priest/) | PathPack - Priest | Priest class pack. Depends on PathPack. |
+
+Players install **PathPack** plus only the class packs they need. Each class pack declares
+`## RequiredDeps: PathPack`, registers a module with `PathPack:RegisterModule`, and adds its fixes with
+`PathPack:RegisterFeature`. The core owns all saved state (`PathPackCharDB`). See
+[PathPack/README.md](PathPack/README.md#building-a-class-pack) for the class pack API.
+
+New class packs go in new top-level folders named `PathPack-{Class}`.
+
+## Local testing
+
+The addon folders are linked into the WoW Forever AddOns folder with **directory junctions**, so edits in
+this repo are live in-game after `/reload`:
+
+```
+C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack         -> D:\Dev\PathPack\PathPack
+C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack-Priest  -> D:\Dev\PathPack\PathPack-Priest
+```
+
+To create or refresh the links, run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File D:\Dev\PathPack\scripts\link-addons.ps1
+```
+
+The script links every top-level folder that contains a `.toc` file, so new class packs are picked up
+automatically. It's safe to re-run:
+
+- Existing junctions that already point at the right folder are left alone.
+- An existing real folder, or a junction pointing elsewhere, is reported and never deleted or overwritten.
+- If Windows denies access, it prints the exact command to run in an elevated (Run as Administrator) PowerShell.
+
+Use `-AddOnsPath <path>` to target a different AddOns folder.
+
+To link one addon by hand:
+
+```powershell
+New-Item -ItemType Junction -Path "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack" -Target "D:\Dev\PathPack\PathPack"
+```
+
+Removing a junction (`Remove-Item <link>` on the link itself, not `-Recurse`) only removes the link, not the repo folder.

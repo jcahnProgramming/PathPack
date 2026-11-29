@@ -1,0 +1,12 @@
+## Interface: 16001
+## Title: PathPack
+## Notes: Shared core for PathPack class packs: settings window, saved state and feature toggles.
+## Author: Path
+## Version: 0.1.3
+## SavedVariablesPerCharacter: PathPackCharDB
+
+Core\API.lua
+Core\DB.lua
+Core\Registry.lua
+Core\SettingsUI.lua
+Core\Slash.lua

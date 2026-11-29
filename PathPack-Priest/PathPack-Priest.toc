@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: PathPack - Priest
+## Notes: Small quality-of-life fixes for priests. Requires PathPack.
+## Author: Path
+## Version: 0.1.3
+## RequiredDeps: PathPack
+
+Init.lua
+Features\DarkSacrificeGuard.lua

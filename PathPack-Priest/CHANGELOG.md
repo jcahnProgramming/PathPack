@@ -1,0 +1,47 @@
+# Changelog: PathPack - Priest
+
+All notable changes to PathPack - Priest are listed here. Versions follow [Semantic Versioning](https://semver.org/).
+Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
+
+## [0.1.3]
+
+### Added
+- **Dark Sacrifice Guard** now works on ElvUI action bars, and on Bartender4 (untested). It uses LibActionButton-1.0: ElvUI's embedded `LibActionButton-1.0-ElvUI` and the standard `LibActionButton-1.0`. The library's buttons are read through its own API (`GetSpellId`, `GetAction`). The guard refreshes on the `OnButtonCreated`, `OnButtonUpdate`, `OnButtonContentsChanged` and `OnButtonState` callbacks.
+- `/pathpack status` shows "Button sources", with each source's state and button counts, and names every button holding the spell along with its source.
+
+### Changed
+- Finding buttons now goes through pluggable button sources: Blizzard and LibActionButton so far. The 0.1.2 overlay design is unchanged and doesn't depend on the source.
+- The gray copy now follows the icon's texcoords, draw layer and mask textures on every refresh. ElvUI's icon cropping and Masque skins are matched, and the copy stays just above the icon.
+- Hidden Blizzard buttons (for example, when ElvUI replaces the default bars) get no overlay and aren't counted. A Blizzard button that's shown again later is picked up.
+- Bar addons that load after PathPack - Priest are detected on `ADDON_LOADED` and at login.
+- The guard also refreshes on stance and vehicle bar changes (`UPDATE_SHAPESHIFT_FORM`, `UPDATE_VEHICLE_ACTIONBAR`, `UPDATE_OVERRIDE_ACTIONBAR`).
+
+## [0.1.2]
+
+### Fixed
+- **Dark Sacrifice Guard** never grayed out the button on WoW Forever. On Forever, the player's own health is always a secret value to addons, so the guard always stopped with "health is secret here". The addon no longer reads health at all. An invisible status bar per button gets `SetMinMaxValues(drain, drain + 1)` and `SetValue(UnitHealth("player"))`, and the secret value is passed straight to the client. A desaturated copy of the icon is anchored to the bar's fill, so the client decides whether it shows.
+
+### Changed
+- The gray-out now works in combat and in restricted content too. The feature tooltip no longer says "Open world only".
+- The gray copy sits on the button, one layer above the icon. The hotkey, charge count, cooldown swipe, border and highlight stay visible. Icon masks (Masque, round skins) are copied onto it.
+- Overlays are only created out of combat. A button that needs one during combat gets it when combat ends.
+- `/pathpack status` reports "Current HP: secret (compared by the client)" and "Overlay method: statusbar" with the number of overlays shown and icon masks copied. "Health secret" and "State: safe/unsafe" are gone. "State: active" now means the feature is running, the spell is known and a flat drain was parsed.
+
+### Removed
+- The old icon desaturation path (`SetDesaturated` on the button's own icon) and its hooks on `UpdateUsable` and `UpdateCooldown`.
+
+## [0.1.1]
+
+### Fixed
+- **Dark Sacrifice Guard** never activated on some Undead priests. The "is the spell known" check stopped at the first API it found (`C_SpellBook.IsSpellKnown`), and that API can return false for the racial. The guard no longer depends on that check: it runs whenever the spell is resolved, and every known-check API is tried for diagnostics (`IsPlayerSpell`, `IsSpellKnownOrOverridesKnown`, `IsSpellKnown`, and the `C_SpellBook` versions).
+- The spell is now looked up by its WoW Forever spell ID (1277326) first, with the English name as a fallback. This makes the guard work on non-English clients.
+- The one-time debug line (spell ID, tooltip text, parsed drain) now always prints after login, even when the spell isn't on an action bar or the tooltip data loads late.
+
+### Added
+- Dark Sacrifice Guard details in `/pathpack status`: spell resolved, spell known (and which API answered), raw tooltip, parsed drain, current HP, whether health is secret, how many buttons hold the spell, and the current state (safe / unsafe / inactive).
+
+## [0.1.0]
+
+### Added
+- **Dark Sacrifice Guard** (on by default): grays out Dark Sacrifice on the default Blizzard action bars while your current health is at or below the spell's total health drain. The drain is read from the spell's tooltip, so every rank works. Visual only; open world only.
+- Requires PathPack API version 1 or newer. Prints a clear message and stays inactive if PathPack is missing or too old.

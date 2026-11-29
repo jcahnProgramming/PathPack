@@ -1,0 +1,167 @@
+-- PathPack core: module/feature registry and feature lifecycle.
+--
+-- Class packs call PathPack:RegisterModule and PathPack:RegisterFeature at load time.
+-- Once the player has logged in (SavedVariables available, class known), every feature of an
+-- available module is enabled according to its saved state. Toggling calls OnEnable/OnDisable
+-- immediately; no /reload needed.
+local _, ns = ...
+local PathPack = ns.PathPack
+
+ns.modules = {}       -- [moduleId] = module
+ns.moduleOrder = {}   -- registration order
+ns.ready = false      -- true after PLAYER_LOGIN
+
+local function playerClass()
+	local _, token = UnitClass("player")
+	return token
+end
+
+---------------------------------------------------------------------------
+-- Registration
+---------------------------------------------------------------------------
+-- PathPack:RegisterModule(moduleId, { name = "Priest", class = "PRIEST" })
+-- class is a class file token, or nil for a general (class-agnostic) module.
+function PathPack:RegisterModule(moduleId, info)
+	if type(moduleId) ~= "string" or moduleId == "" then
+		error("PathPack:RegisterModule(moduleId, info): moduleId must be a non-empty string", 2)
+	end
+	if info ~= nil and type(info) ~= "table" then
+		error("PathPack:RegisterModule(moduleId, info): info must be a table or nil", 2)
+	end
+	info = info or {}
+	if info.class ~= nil and type(info.class) ~= "string" then
+		error("PathPack:RegisterModule: info.class must be a class token string (e.g. \"PRIEST\") or nil", 2)
+	end
+
+	local module = ns.modules[moduleId]
+	if module then
+		-- Re-registering is harmless; keep existing features.
+		module.name = info.name or module.name
+		return module
+	end
+
+	module = {
+		id = moduleId,
+		name = info.name or moduleId,
+		class = info.class and info.class:upper() or nil,
+		features = {},
+		featureOrder = {},
+	}
+	ns.modules[moduleId] = module
+	table.insert(ns.moduleOrder, moduleId)
+	ns:NotifyChanged()
+	return module
+end
+
+-- PathPack:RegisterFeature(moduleId, { id, name, description, defaultEnabled, OnEnable, OnDisable, GetStatus })
+-- OnEnable/OnDisable/GetStatus are called with the feature definition table as their only argument.
+-- GetStatus (optional) returns an array of strings shown under the feature by /pathpack status.
+function PathPack:RegisterFeature(moduleId, def)
+	local module = ns.modules[moduleId]
+	if not module then
+		error(("PathPack:RegisterFeature: module %q is not registered; call PathPack:RegisterModule first"):format(tostring(moduleId)), 2)
+	end
+	if type(def) ~= "table" or type(def.id) ~= "string" or def.id == "" then
+		error("PathPack:RegisterFeature(moduleId, def): def.id must be a non-empty string", 2)
+	end
+	if module.features[def.id] then
+		error(("PathPack:RegisterFeature: feature %q is already registered in module %q"):format(def.id, moduleId), 2)
+	end
+	if def.OnEnable ~= nil and type(def.OnEnable) ~= "function" then
+		error("PathPack:RegisterFeature: OnEnable must be a function or nil", 2)
+	end
+	if def.OnDisable ~= nil and type(def.OnDisable) ~= "function" then
+		error("PathPack:RegisterFeature: OnDisable must be a function or nil", 2)
+	end
+	if def.GetStatus ~= nil and type(def.GetStatus) ~= "function" then
+		error("PathPack:RegisterFeature: GetStatus must be a function or nil", 2)
+	end
+
+	local feature = {
+		id = def.id,
+		moduleId = moduleId,
+		name = def.name or def.id,
+		description = def.description,
+		defaultEnabled = def.defaultEnabled == true,
+		OnEnable = def.OnEnable,
+		OnDisable = def.OnDisable,
+		GetStatus = def.GetStatus, -- optional: returns an array of lines for /pathpack status
+		def = def,
+		active = false,
+	}
+	module.features[def.id] = feature
+	table.insert(module.featureOrder, def.id)
+
+	if ns.ready then ns:ApplyFeature(module, feature) end
+	ns:NotifyChanged()
+	return feature
+end
+
+---------------------------------------------------------------------------
+-- Queries
+---------------------------------------------------------------------------
+function ns:IsModuleAvailable(module)
+	if not module.class then return true end
+	return playerClass() == module.class
+end
+
+function PathPack:IsModuleAvailable(moduleId)
+	local module = ns.modules[moduleId]
+	return module ~= nil and ns:IsModuleAvailable(module)
+end
+
+-- Saved preference (falls back to defaultEnabled). Independent of class availability.
+function PathPack:IsFeatureEnabled(moduleId, featureId)
+	local module = ns.modules[moduleId]
+	local feature = module and module.features[featureId]
+	if not feature then return false end
+	local saved = ns:GetSaved(moduleId, featureId)
+	if saved == nil then return feature.defaultEnabled end
+	return saved
+end
+
+-- True while the feature's OnEnable has run and OnDisable hasn't.
+function PathPack:IsFeatureActive(moduleId, featureId)
+	local module = ns.modules[moduleId]
+	local feature = module and module.features[featureId]
+	return feature ~= nil and feature.active
+end
+
+---------------------------------------------------------------------------
+-- Lifecycle
+---------------------------------------------------------------------------
+function ns:ApplyFeature(module, feature)
+	local want = ns.ready and ns:IsModuleAvailable(module) and PathPack:IsFeatureEnabled(module.id, feature.id)
+	if want and not feature.active then
+		feature.active = true
+		ns.SafeCall(feature.OnEnable, feature.def)
+	elseif not want and feature.active then
+		feature.active = false
+		ns.SafeCall(feature.OnDisable, feature.def)
+	end
+end
+
+function ns:ApplyAll()
+	for _, moduleId in ipairs(ns.moduleOrder) do
+		local module = ns.modules[moduleId]
+		for _, featureId in ipairs(module.featureOrder) do
+			ns:ApplyFeature(module, module.features[featureId])
+		end
+	end
+end
+
+function PathPack:SetFeatureEnabled(moduleId, featureId, enabled)
+	local module = ns.modules[moduleId]
+	local feature = module and module.features[featureId]
+	if not feature then return false end
+	ns:SetSaved(moduleId, featureId, enabled)
+	ns:ApplyFeature(module, feature)
+	ns:NotifyChanged()
+	return true
+end
+
+ns:On("PLAYER_LOGIN", function()
+	ns.ready = true
+	ns:ApplyAll()
+	ns:NotifyChanged()
+end)
