@@ -38,15 +38,75 @@ A small window showing how long until your next level, for example `TTL: 1h 23m`
   You need at least 2 XP gains and 60 seconds of tracking.
 - Drag it anywhere with the left mouse button; it stays on screen. The position is saved per
   character and restored at login.
+- **Click** it (without dragging) to open or close the **TTL History** window.
 - Hover it for smoothed XP per hour, XP remaining, progress through the level, and rested XP.
 - Hidden at max level, when XP gain is turned off, and when the feature is switched off.
 - The rate is smoothed: recent XP counts most, with a 10 minute half-life. One big quest turn-in
   doesn't make it jump, and standing idle slowly lowers it. The text updates every 5 seconds and
   counts down smoothly between kills.
-- The rate is for this session only. It starts over on login or `/reload`, and when you switch the
-  feature off and on again. Level-ups are handled, so XP carried into the new level isn't lost.
+- The rate runs on **played time** and is **kept across sessions** (0.5.0). It's saved on logout,
+  `/reload` and every minute, and restored at login. Time spent logged out doesn't count, so the
+  estimate pauses while you're offline instead of fading. It only starts over when the saved rate is
+  from more than 1 level away from your current level, or more than 7 days old (real time).
+  Level-ups are handled, so XP carried into the new level isn't lost.
+- Played time comes from the server: at login (and after each `/reload`) PathPack asks once with
+  `RequestTimePlayed()` and hides that one "Total time played" chat message. A `/played` you type
+  yourself still prints. See [How played time is read](#how-played-time-is-read).
 - If the game ever hides your XP from addons (a "secret value"), the window shows `--`.
   `/pathpack status` reports this.
+
+#### TTL History
+
+A 520 x 380 window with one row per level you've recorded, newest first, and the level you're on
+now at the top marked **LIVE**. Open it by clicking the TTL box, with **Open history** on the Time
+To Level settings page, or from the Windows page. Drag it by its header; Escape or the x closes it.
+It's a plain window (nothing secure), so it opens fine in combat.
+
+- **Summary**: your level and progress with the current TTL, the average played time per level over
+  your last 5 completed levels, and the smoothed XP/hour.
+- **Rows**: `45 → 46`, the played time for that level (`52m so far` while live), the average
+  XP/hour over the level, a sparkline and a sources bar. Records that started mid-level are marked
+  `(partial)`.
+- **Sparkline** ("XP over the level"): 45 bars, each one slice of the level's played time. The
+  height is the XP gained in that slice, and the color is its main source: **Quests** blue,
+  **Kills** orange, **Exploration** purple, **Other** gray. On the live row, the slices still to
+  play (estimated from the TTL) are faint stubs.
+- **Sources**: a stacked bar with each source's share, with the **rested bonus** (part of kill XP)
+  in teal.
+- Hover a row for the breakdown: XP per source (turn-ins and the biggest quest, kills and the main
+  zone, rested bonus) and **detected sessions**:
+  - *Grinding session*: kill XP in one zone with gaps under 3 minutes, for 10 minutes or more
+    ("Grinding session: 42m in Tanaris, 18k XP/h").
+  - *Quest turn-in burst*: 3 or more turn-ins within 5 minutes ("Quest turn-in burst: 6 quests in 3m").
+- Hover a single bar for that slice: when it is, its XP per source, and for quest-heavy slices the
+  quests turned in ("+7,840 XP · 6 quests in 3m", the biggest one, and the quest share).
+
+Settings (Time To Level page, **LEVELING HISTORY**): **Track level history** (on by default, saved per
+character; off stops recording but keeps the data), **Open history**, and **Clear history for this
+character**, which asks for confirmation first. History is recorded while Time To Level is enabled.
+
+How XP is attributed:
+
+| Source | From |
+| --- | --- |
+| Kills | `CHAT_MSG_COMBAT_XP_GAIN` messages that name a mob, matched with the client's own `COMBATLOG_XPGAIN_*` format strings (so any client language works). XP and rested bonus come from the message, the zone from `GetRealZoneText()`. |
+| Quests | `QUEST_TURNED_IN` (quest ID and XP reward). The name from the quest log or the turn-in window. The "You gain N experience." chat line for the same reward isn't counted again. |
+| Exploration | `CHAT_MSG_SYSTEM` messages matching `ERR_ZONE_EXPLORED_XP` |
+| Other | Everything else: the XP you actually gained in the level minus the three above. So the sources always add up to the real XP. |
+
+If the game hides a chat message from addons (a "secret value", for example chat lockdown in some
+instances), PathPack doesn't read it, and that XP shows up as Other. Recording starts at your
+current level, so your first record is partial. When the server's "time played this level" is
+known, its played time still covers the whole level.
+
+#### How played time is read
+
+PathPack calls `RequestTimePlayed()` once per UI session, about 2 seconds after the loading screen.
+Just before, it unregisters `TIME_PLAYED_MSG` from each chat frame that has it registered, and it
+registers it again one frame after the answer arrives (or after 10 seconds). Only frame methods are
+called; no Blizzard function or variable is replaced, so chat code isn't tainted. If a client's chat
+doesn't listen on its chat frames, nothing is hidden and the message just prints; `/pathpack status`
+says which happened. Between server answers the clock is the last answer plus the time since.
 
 ### Group Buffs (on by default)
 
@@ -155,8 +215,8 @@ LibSharedMedia, otherwise the normal game font. `/pathpack status` shows which o
 
 ### Windows
 
-One row per PathPack window: Settings, Time To Level, Group Buffs menu, Group Buffs timers (and
-Debug log in dev builds).
+One row per PathPack window: Settings, Time To Level, TTL History, Group Buffs menu, Group Buffs
+timers (and Debug log in dev builds).
 
 | Column | What it does |
 | --- | --- |
@@ -409,8 +469,16 @@ active preset (`Theme:SetPreset`), and the defaults (the Dark preset).
 | `buff.missing` | color | gray: doesn't have the buff |
 | `buff.unknown` | color | neutral blue-gray: state hidden (secret aura data) |
 | `buff.estimated` | color | light gray: "estimated" timer marker (dimmed text and a corner dot) while counting down from a snapshot in combat |
+| `xp.quests` | color | #4da3ff: quest XP (TTL History, 0.5.0) |
+| `xp.kills` | color | #e8743b: kill XP |
+| `xp.exploration` | color | #b07cf0: exploration XP |
+| `xp.other` | color | #8c8c8c: other XP |
+| `xp.rested` | color | #6ad0c8: rested bonus |
+| `danger` | color | #e05a5a: destructive actions (Clear, confirm strip border) |
+| `danger.soft` | color | the same red at 16% opacity: confirm strip background |
 
-The `buff.*` status colors are the same in every preset.
+The `buff.*` status colors, the `xp.*` source colors and `danger` / `danger.soft` are the same in
+every preset.
 
 Presets (Alliance, Horde, Light and Class values are in `Core/Theme.lua`):
 
@@ -453,15 +521,26 @@ safe built-in font if the token is missing or `SetFont` fails. For template font
 General features live in `PathPack/Features/`, one file per feature, listed in `PathPack.toc` after
 the Core files. They register with the core's own module:
 `PathPack:RegisterFeature("General", { ... })`. Window state (position, lock, tooltips) is stored in
-`PathPackCharDB.frames[key]` (`settings`, `timeToLevel`, `groupBuffsMenu`, `groupBuffsTimers`,
-`devLog`).
+`PathPackCharDB.frames[key]` (`settings`, `timeToLevel`, `ttlHistory`, `groupBuffsMenu`,
+`groupBuffsTimers`, `devLog`).
 
 ## Saved variables
 
 | Variable | Scope | Holds |
 | --- | --- | --- |
-| `PathPackCharDB` | per character | feature on/off, feature options, window positions/locks/tooltips, debug flag |
+| `PathPackCharDB` | per character | feature on/off, feature options, window positions/locks/tooltips, debug flag, and (0.5.0) the Time To Level data below |
 | `PathPackDB` | account-wide (0.4.0) | theme preset, minimap button (`hide`, `lock`, `minimapPos`), features with `storage = "account"` |
+
+Time To Level data in `PathPackCharDB` (0.5.0):
+
+| Key | Holds |
+| --- | --- |
+| `played` | `{ total, wall, synced }`: the played-time clock at the last save, so the clock keeps running from it until the server answers |
+| `ttlRate` | the XP/hour state: `acc`, `accTime`, `trackStart` (played seconds), `norm`, `rate`, `gains`, `levelUps`, `level`, `savedPlayed`, `savedWall` |
+| `ttlHistory` | `{ version, records }`, one record per level (at most 70): `level`, `startPlayed`/`endPlayed` (played seconds), `startWall`/`endWall`, `xpToLevel`, `partial`, `startXP`, `totals` (quests, kills, exploration, other), `restedBonus`, `quests` (count, biggest, up to 200 turn-ins with name, XP and time), `kills` (count, XP per zone), `buckets` (XP per source per played minute), detected `sessions`. Records older than the newest 10 keep 45 pre-binned bars instead of per-minute buckets. |
+| `options.General.timeToLevel.trackHistory` | the "Track level history" switch (`false` = off) |
+
+A busy level takes a few KB; `/pathpack status` shows an estimate.
 
 ## Embedded libraries
 

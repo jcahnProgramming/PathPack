@@ -70,6 +70,9 @@ end
 --              character (PathPack:GetFeatureOption / SetFeatureOption)
 --   info     = text for an info box at the bottom of the feature's page
 --   storage  = "account": the enabled state is saved account-wide (PathPackDB) instead of per character
+--   pageExtra = fn(page, kit) -> frame | nil (0.5.0, core-internal): an extra section on the feature's
+--              page, below the switches. kit is the settings window's widget kit (ns.SettingsKit).
+--              The frame needs a fixed height and may have :Refresh(available, enabled).
 local CATEGORIES = { general = true, race = true, class = true }
 
 function PathPack:RegisterFeature(moduleId, def)
@@ -97,6 +100,9 @@ function PathPack:RegisterFeature(moduleId, def)
 	end
 	if def.options ~= nil and type(def.options) ~= "table" then
 		error("PathPack:RegisterFeature: options must be a list or nil", 2)
+	end
+	if def.pageExtra ~= nil and type(def.pageExtra) ~= "function" then
+		error("PathPack:RegisterFeature: pageExtra must be a function or nil", 2)
 	end
 	if def.races ~= nil and type(def.races) ~= "table" then
 		error("PathPack:RegisterFeature: races must be a list of race tokens or nil", 2)
@@ -127,6 +133,7 @@ function PathPack:RegisterFeature(moduleId, def)
 		optionSub = def.optionSub,
 		options = def.options or {},
 		info = def.info,
+		pageExtra = def.pageExtra,
 		storage = def.storage == "account" and "account" or nil,
 		def = def,
 		active = false,

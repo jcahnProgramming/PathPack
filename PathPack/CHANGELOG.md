@@ -3,6 +3,24 @@
 All notable changes to PathPack (core) are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.5.0]
+
+### Added
+- **TTL History window**: click the Time To Level box (a click without dragging; dragging still moves it) to open a 520 x 380 window with your leveling history. It's also on the settings Windows page (Show / Lock / Tooltips / Reset) and opens with **Open history** on the Time To Level page. Drag it by its header; Escape closes it. Plain frames only, so it works in combat.
+  - Summary: level and progress with the current TTL, average played time per level over the last 5 completed levels, smoothed XP/hour.
+  - One 38px row per level, newest first, with the live level on top ("● LIVE", faint accent edge). Partial records say "(partial)". Each row has the played time, the average XP/hour over the level, a 45-bar sparkline (height = XP in that slice of played time, color = its main source; slices still to play are faint stubs on the live row) and a stacked sources bar. Mouse wheel or the slim scrollbar scrolls the list.
+  - Row tooltip: XP share per source with turn-ins and the biggest quest, kills and the main zone, the rested bonus, and **detected sessions** ("Grinding session: 42m in Tanaris, 18k XP/h", "Quest turn-in burst: 6 quests in 3m"). Bar tooltip: the slice's time and XP per source, and for quest-heavy slices the quests in it, the biggest one and the quest share. Both follow the window's Tooltips switch.
+- **Leveling history recording** (`PathPackCharDB.ttlHistory`, one record per level, at most 70). XP is attributed to Quests (`QUEST_TURNED_IN`), Kills (`CHAT_MSG_COMBAT_XP_GAIN` with the client's `COMBATLOG_XPGAIN_*` formats, including the rested bonus and the zone), Exploration (`ERR_ZONE_EXPLORED_XP`) and Other (the real XP gained minus the rest, so the sources always add up). Format strings are turned into patterns, so any client language works. Quest XP isn't counted twice when its chat line also arrives. A kill or quest that dings is split between the two levels. Chat values are checked with `issecretvalue` first; secret ones are never parsed, and their XP counts as Other. Recording starts at your current level as a partial record. Records older than the newest 10 are compacted to 45 bars.
+- Settings → General → Time To Level: a **LEVELING HISTORY** section with **Track level history** (saved per character, on by default; off stops recording and keeps the data), **Open history**, and **Clear history for this character** with an inline confirm strip.
+- **Played-time clock**: PathPack calls `RequestTimePlayed()` once per UI session and hides that one chat printout by unregistering `TIME_PLAYED_MSG` from the chat frames until the answer arrives. No Blizzard code is replaced, so chat isn't tainted. A `/played` you type still prints.
+- Theme tokens `xp.quests`, `xp.kills`, `xp.exploration`, `xp.other`, `xp.rested`, `danger` and `danger.soft` (the same in every preset).
+- `RegisterFeature` accepts `pageExtra = fn(page, kit)` (core-internal, additive; `API_VERSION` stays 2): an extra section on a feature's settings page, built with the settings window's widget kit.
+- `/pathpack status` (Time To Level): the played-time source and whether the chat printout was suppressed, the saved rate state, the current record (level, played so far, XP per source), the record count, attribution counters per source, unattributed XP, secret chat values seen, and an estimate of the saved data size.
+
+### Changed
+- **Time To Level keeps its rate.** The XP/hour average now runs on played time and is saved on logout, `/reload`, every minute and when the feature is switched off, then restored. `/reload` and logging out no longer reset the estimate, and offline time doesn't count, so it pauses instead of fading. It starts over only when the saved state is from more than 1 level away or older than 7 days. Level-ups keep the rate, as before.
+- The Time To Level tooltip says "Click: leveling history".
+
 ## [0.4.1]
 
 ### Fixed

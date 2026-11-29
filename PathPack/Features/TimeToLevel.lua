@@ -4,13 +4,21 @@
 -- level progress and rested XP. Purely informational: a plain (non-secure) frame.
 --
 -- Rate model
---   XP/hour is a time-weighted exponential moving average with a 10 minute half-life:
+--   XP/hour is a time-weighted exponential moving average with a 10 minute half-life, on the
+--   played-time clock (Features/PlayedTime.lua, 0.5.0), so time spent logged out doesn't count:
 --     rate(now) = ln2/H * sum(gain_i * 2^(-(now - t_i)/H)) / (1 - 2^(-tracked/H))
 --   It is kept incrementally: `acc` is the XP gained, decayed to `accTime`. The divisor corrects
 --   for a short tracking time: early on the rate is close to a plain average (XP / seconds
 --   tracked), and later on old gains fade out. Idle time lowers the rate slowly, because `acc`
 --   keeps decaying while the divisor approaches 1.
 --   A single gain moves the rate by at most gain * ln2/H per second.
+--
+-- Persistence (0.5.0)
+--   The rate state (acc, its played timestamp, the tracking start, gains, level) is saved to
+--   PathPackCharDB.ttlRate on PLAYER_LOGOUT (also on /reload), every 60 seconds and when the feature
+--   is switched off, and restored when it starts. All its timestamps are played seconds, so the
+--   estimate simply pauses while you're offline. It starts over only if the saved state is more than
+--   1 level away from your current level, or more than 7 days old (real time).
 --
 -- Display
 --   TTL = XP remaining / rate. The text is redrawn by a 5 second ticker only, never from an
@@ -23,6 +31,9 @@
 --   XP wraps to 0 on a level-up. The leftover XP of the old level is added to the gain, so a
 --   level-up is neither lost nor counted as negative. PLAYER_LEVEL_UP and the XP wrap can
 --   arrive in either order; both orders are handled.
+--
+-- Click (0.5.0)
+--   A left click on the box (mouse up without a drag) opens or closes the TTL History window.
 --
 -- Secret values
 --   Every UnitXP/UnitXPMax read is checked with PathPack.IsSecret (issecretvalue/canaccessvalue,
@@ -42,6 +53,10 @@ local MIN_TRACKED = 60             -- seconds
 local LEVELUP_GRACE = 3            -- an XP drop this soon before PLAYER_LEVEL_UP is the wrap
 local LEVELUP_PENDING_TIMEOUT = 10 -- a pending level-up with no wrap is dropped after this long
 local MAX_TTL = 999 * 3600         -- longer than this shows "--"
+local SAVE_INTERVAL = 60           -- seconds between rate-state saves
+local MAX_SAVED_AGE = 7 * 86400    -- real seconds; an older saved rate starts over
+local MAX_LEVEL_DISTANCE = 1       -- a saved rate from further away than this starts over
+local CLICK_SLOP = 4               -- px of cursor movement still counted as a click
 local LN2 = math.log(2)
 
 local PADDING_X, PADDING_Y = 8, 4
@@ -55,6 +70,7 @@ local EVENTS = {
 	"UPDATE_EXHAUSTION",
 	"ENABLE_XP_GAIN",
 	"DISABLE_XP_GAIN",
+	"PLAYER_LOGOUT",
 }
 
 local floor, max, ceil = math.floor, math.max, math.ceil
@@ -63,18 +79,23 @@ local eventFrame = CreateFrame("Frame")
 local window, ticker
 local running = false
 local s = {} -- session state, see resetSession
+local persist = { state = "not loaded yet", lastSave = nil, saves = 0 } -- rate persistence, for status
+
+local Played = ns.Played
+local function playedNow() return Played.Now() end
 
 local function isSecret(value)
 	return PathPack.IsSecret(value)
 end
 
 ---------------------------------------------------------------------------
--- Session state (rate resets on login, reload and when the feature is re-enabled)
+-- Session state. trackStart and accTime are played seconds; the rest of the timing is GetTime().
 ---------------------------------------------------------------------------
 local function resetSession()
 	local now = GetTime()
-	s.trackStart = now
-	s.acc, s.accTime = 0, now
+	local played = playedNow()
+	s.trackStart = played
+	s.acc, s.accTime = 0, played
 	s.gains, s.levelUps = 0, 0
 	s.lastXP, s.lastMax, s.lastLevel = nil, nil, nil
 	s.curXP, s.curMax = nil, nil
@@ -211,11 +232,77 @@ local function hasEnoughData(now)
 end
 
 ---------------------------------------------------------------------------
+-- Rate persistence (played time)
+---------------------------------------------------------------------------
+local function saveRate()
+	if not ns.dbLoaded or type(PathPackCharDB) ~= "table" or not s.trackStart then return end
+	local played = playedNow()
+	decayTo(played)
+	local tracked = max(0, played - s.trackStart)
+	local level = readLevel() or s.lastLevel
+	PathPackCharDB.ttlRate = {
+		version = 1,
+		acc = s.acc,                   -- XP, decayed to accTime
+		accTime = s.accTime,           -- played seconds
+		trackStart = s.trackStart,     -- played seconds
+		norm = 1 - 2 ^ (-tracked / HALF_LIFE),
+		rate = ratePerSecond(played) * 3600, -- XP/hour at save time (for status and readers)
+		gains = s.gains,
+		levelUps = s.levelUps,
+		level = level,
+		savedPlayed = played,
+		savedWall = time(),
+	}
+	persist.lastSave = GetTime()
+	persist.saves = persist.saves + 1
+end
+
+-- Restores the saved rate into the fresh session state, or explains why not (persist.state).
+local function restoreRate()
+	local saved = ns.dbLoaded and type(PathPackCharDB) == "table" and PathPackCharDB.ttlRate
+	if type(saved) ~= "table" or type(saved.acc) ~= "number" or type(saved.accTime) ~= "number"
+		or type(saved.trackStart) ~= "number" then
+		persist.state = "new (nothing saved yet)"
+		return false
+	end
+	local level = readLevel()
+	local age = time() - (tonumber(saved.savedWall) or 0)
+	if age > MAX_SAVED_AGE then
+		persist.state = ("started over: the saved rate is %.1f days old (limit 7)"):format(age / 86400)
+		return false
+	end
+	if level and type(saved.level) == "number" and math.abs(level - saved.level) > MAX_LEVEL_DISTANCE then
+		persist.state = ("started over: saved at level %d, now level %d"):format(saved.level, level)
+		return false
+	end
+	local played = playedNow()
+	-- Timestamps can't be in the future; clamp in case the clocks disagree slightly.
+	s.acc = max(0, saved.acc)
+	s.accTime = math.min(saved.accTime, played)
+	s.trackStart = math.min(saved.trackStart, s.accTime)
+	s.gains = tonumber(saved.gains) or 0
+	s.levelUps = tonumber(saved.levelUps) or 0
+	s.snap = true
+	persist.state = ("restored: saved at level %s, %s ago (real time), %s played tracked, %s XP/h then"):format(
+		tostring(saved.level), Played.FormatDuration(age), Played.FormatDuration(played - s.trackStart),
+		tostring(floor(tonumber(saved.rate) or 0)))
+	PathPack:Debug("Time To Level: " .. persist.state .. ".", MODULE_ID)
+	return true
+end
+
+-- The played clock jumped (first server sync): shift our played timestamps along with it.
+Played.OnRebase(function(delta)
+	if not s.trackStart then return end
+	s.trackStart = s.trackStart + delta
+	s.accTime = s.accTime + delta
+end)
+
+---------------------------------------------------------------------------
 -- XP tracking
 ---------------------------------------------------------------------------
 local function creditLevelUp(fromMax, fromXP, toXP, now)
 	local leftover = (fromMax and fromXP and fromMax > fromXP) and (fromMax - fromXP) or 0
-	addGain(leftover + (toXP or 0), now)
+	addGain(leftover + (toXP or 0), playedNow())
 	s.levelUps = s.levelUps + 1
 	s.levelUpPendingAt = nil
 	s.lastWrapAt = now
@@ -242,7 +329,7 @@ local function updateXP()
 
 	if s.lastXP then
 		if xp > s.lastXP then
-			addGain(xp - s.lastXP, now)
+			addGain(xp - s.lastXP, playedNow())
 		elseif xp < s.lastXP then
 			if s.levelUpPendingAt then
 				creditLevelUp(s.lastMax, s.lastXP, xp, now)
@@ -332,7 +419,7 @@ end
 
 local function fillTooltip(owner)
 	if not owner:TooltipsEnabled() then return end -- the window's Tooltips switch (settings > Windows)
-	local now = GetTime()
+	local now = playedNow()
 	GameTooltip:SetOwner(owner, "ANCHOR_NONE")
 	GameTooltip:ClearAllPoints()
 	local _, centerY = owner:GetCenter()
@@ -370,6 +457,7 @@ local function fillTooltip(owner)
 			math.min(s.gains, MIN_GAINS), MIN_GAINS, math.min(floor(now - s.trackStart), MIN_TRACKED), MIN_TRACKED), sr, sg, sb, true)
 	end
 	GameTooltip:AddLine("Drag to move.", sr, sg, sb)
+	GameTooltip:AddLine("Click: leveling history", sr, sg, sb)
 	GameTooltip:Show()
 end
 
@@ -387,6 +475,24 @@ local function createWindow()
 	})
 	f:SetScript("OnEnter", fillTooltip)
 	f:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+	-- Click (mouse up with no drag) toggles the TTL History window; dragging still moves the box.
+	f:SetScript("OnMouseDown", function(self, button)
+		if button ~= "LeftButton" then return end
+		self.clickDragged = false
+		self.clickX, self.clickY = GetCursorPosition()
+	end)
+	f:HookScript("OnDragStart", function(self) self.clickDragged = true end)
+	f:SetScript("OnMouseUp", function(self, button)
+		if button ~= "LeftButton" or self.clickDragged or not self.clickX then return end
+		local x, y = GetCursorPosition()
+		local scale = self:GetEffectiveScale() or 1
+		local moved = math.abs(x - self.clickX) / scale + math.abs(y - self.clickY) / scale
+		self.clickX = nil
+		if moved <= CLICK_SLOP and self:IsMouseOver() and ns.TTLHistoryWindow then
+			ns.SafeCall(ns.TTLHistoryWindow.Toggle)
+		end
+	end)
 
 	f.text = f:CreateFontString(nil, "OVERLAY")
 	Theme:ApplyFont(f.text, "font.primary") -- a FontString needs a font before any SetText
@@ -416,10 +522,15 @@ local function tick()
 	local dt = max(0, now - (s.lastTick or now))
 	s.lastTick = now
 	updateVisibility()
+	if not persist.lastSave or now - persist.lastSave >= SAVE_INTERVAL then
+		saveRate()
+		Played.Save()
+	end
 
 	local target
-	if s.curXP and s.curMax and s.curMax > 0 and hasEnoughData(now) then
-		local rate = ratePerSecond(now)
+	local played = playedNow()
+	if s.curXP and s.curMax and s.curMax > 0 and hasEnoughData(played) then
+		local rate = ratePerSecond(played)
 		if rate > 0 then target = max(0, s.curMax - s.curXP) / rate end
 	end
 
@@ -466,6 +577,8 @@ eventFrame:SetScript("OnEvent", ns.Protect(function(_, event, unit)
 		updateVisibility()
 	elseif event == "UPDATE_EXHAUSTION" then
 		refreshTooltip()
+	elseif event == "PLAYER_LOGOUT" then
+		saveRate() -- also runs on /reload
 	end
 end))
 
@@ -477,12 +590,19 @@ end)
 -- Status
 ---------------------------------------------------------------------------
 local function getStatus()
-	local now = GetTime()
+	local now = playedNow()
 	local lines = {}
 	local function add(fmt, ...) lines[#lines + 1] = fmt:format(...) end
 
+	local function addAll(list)
+		for _, line in ipairs(list or {}) do lines[#lines + 1] = line end
+	end
+
 	if not running then
 		add("Window: hidden (feature off)")
+		add("Rate state: %s", persist.state)
+		addAll(Played.StatusLines())
+		if ns.TTLHistory then addAll(ns.TTLHistory.StatusLines()) end
 		return lines
 	end
 
@@ -507,7 +627,11 @@ local function getStatus()
 	end
 	add("Smoothed XP/hour: %s%s", formatNumber(ratePerSecond(now) * 3600), hasEnoughData(now) and "" or " (still collecting)")
 	add("Samples (XP gains): %d (need %d), level-ups counted: %d", s.gains, MIN_GAINS, s.levelUps)
-	add("Seconds tracked: %d (need %d)", floor(now - s.trackStart), MIN_TRACKED)
+	add("Played seconds tracked: %d (need %d)", floor(now - s.trackStart), MIN_TRACKED)
+	add("Rate state: %s", persist.state)
+	if persist.lastSave then
+		add("Rate state saved: %d times, last %ds ago (PathPackCharDB.ttlRate)", persist.saves, floor(GetTime() - persist.lastSave))
+	end
 	add("TTL text: %s", s.text)
 
 	local api = type(issecretvalue) == "function" and "issecretvalue present" or "issecretvalue missing"
@@ -516,6 +640,8 @@ local function getStatus()
 	else
 		add("XP values secret: no, %d reads checked (%s)", s.reads, api)
 	end
+	addAll(Played.StatusLines())
+	if ns.TTLHistory then addAll(ns.TTLHistory.StatusLines()) end
 	return lines
 end
 
@@ -525,6 +651,8 @@ end
 local function onEnable()
 	running = true
 	resetSession()
+	restoreRate()
+	Played.Want() -- one RequestTimePlayed() per UI session, chat printout suppressed
 	if not window then window = createWindow() end
 	window:RestorePosition()
 	applyTheme()
@@ -552,10 +680,13 @@ local function onEnable()
 		end)
 		ticker = { Cancel = function() eventFrame:SetScript("OnUpdate", nil) end }
 	end
+	if ns.TTLHistory then ns.TTLHistory.Start() end
 end
 
 local function onDisable()
+	saveRate()
 	running = false
+	if ns.TTLHistory then ns.TTLHistory.Stop() end
 	eventFrame:UnregisterAllEvents()
 	if ticker then
 		ticker:Cancel()
@@ -570,8 +701,12 @@ end
 PathPack:RegisterFeature(MODULE_ID, {
 	id = FEATURE_ID,
 	name = "Time To Level",
-	description = "A small movable window showing how long until your next level, based on your recent XP rate. Hover it for XP per hour, XP remaining and rested XP. Drag it to move it. Hidden at max level.",
+	description = "A small movable window showing how long until your next level, based on your recent XP rate (played time, kept across sessions). Hover it for XP per hour, XP remaining and rested XP. Drag it to move it; click it for your leveling history. Hidden at max level.",
 	defaultEnabled = true,
+	-- Settings page: the LEVELING HISTORY section (built by Features/TTLHistoryWindow.lua).
+	pageExtra = function(page, kit)
+		if ns.TTLHistorySettings then return ns.TTLHistorySettings(page, kit) end
+	end,
 	OnEnable = onEnable,
 	OnDisable = onDisable,
 	GetStatus = getStatus,
@@ -583,3 +718,24 @@ ns.Panel:Describe(FEATURE_ID, {
 	isShown = function() return PathPack:IsFeatureEnabled(MODULE_ID, FEATURE_ID) end,
 	setShown = function(show) PathPack:SetFeatureEnabled(MODULE_ID, FEATURE_ID, show) end,
 })
+
+---------------------------------------------------------------------------
+-- Read-only view for the TTL History window (0.5.0, internal)
+---------------------------------------------------------------------------
+ns.TTL = {
+	IsRunning = function() return running end,
+	IsAtMax = function() return s.atMax == true end,
+	-- Smoothed XP/hour, or nil while there isn't enough data.
+	GetRatePerHour = function()
+		if not running or not s.trackStart then return nil end
+		local played = playedNow()
+		if not hasEnoughData(played) then return nil end
+		return ratePerSecond(played) * 3600
+	end,
+	-- Shown TTL in seconds (nil while "--") and its text.
+	GetTTL = function() return running and s.displayTTL or nil, running and s.text or "--" end,
+	GetXP = function() return s.curXP, s.curMax end,
+	GetLevel = readLevel,
+	FormatTTL = formatTTL,
+	FormatNumber = formatNumber,
+}

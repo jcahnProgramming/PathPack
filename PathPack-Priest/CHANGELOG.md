@@ -3,6 +3,11 @@
 All notable changes to PathPack - Priest are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.5.0]
+
+### Changed
+- Version bump to match PathPack 0.5.0, which adds the TTL History window and keeps the Time To Level estimate across sessions. No functional changes in this pack.
+
 ## [0.4.1]
 
 ### Changed

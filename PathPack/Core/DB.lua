@@ -7,6 +7,9 @@
 --     frames  = { [key] = { point, relativePoint, x, y, locked, tooltips } },  -- Panel windows
 --     window  = { ... },   -- settings window position before 0.4.0 (migrated to frames.settings)
 --     debug   = true|false|nil,                    -- nil means default (on in 0.x)
+--     played  = { total, wall, synced },           -- played-time clock at the last save (0.5.0)
+--     ttlRate = { ... },                           -- Time To Level rate state (0.5.0, TimeToLevel.lua)
+--     ttlHistory = { version, records = { ... } }, -- leveling history (0.5.0, TTLHistory.lua)
 --   }
 --
 -- PathPackDB (account-wide, 0.4.0):

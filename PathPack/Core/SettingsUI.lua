@@ -264,6 +264,23 @@ local function createIconButton(parent, icon, size, tooltipTitle, tooltipLine)
 	return b
 end
 
+-- Widget kit for feature pages that add their own section (RegisterFeature pageExtra, 0.5.0).
+-- Everything made with it is restyled on theme changes like the rest of this window.
+ns.SettingsKit = {
+	CONTENT_W = CONTENT_W,
+	newText = function(...) return newText(...) end,
+	setTextStyle = function(...) return setTextStyle(...) end,
+	colorTex = function(...) return colorTex(...) end,
+	setTexToken = function(...) return setTexToken(...) end,
+	addBorder = function(...) return addBorder(...) end,
+	setBorderToken = function(...) return setBorderToken(...) end,
+	createButton = function(...) return createButton(...) end,
+	showTooltip = function(...) return showTooltip(...) end,
+	hideTooltip = function(...) return hideTooltip(...) end,
+	playToggleSound = function(...) return playToggleSound(...) end,
+	-- newSwitchRow is defined further down; bound when it exists.
+}
+
 ---------------------------------------------------------------------------
 -- Navigation model (from the registry)
 ---------------------------------------------------------------------------
@@ -514,6 +531,8 @@ local function newSwitchRow(page, label, sub, onToggle)
 	return row
 end
 
+ns.SettingsKit.newSwitchRow = newSwitchRow
+
 local function stackRows(page, rows, anchor, gap)
 	local previous = anchor
 	for i, row in ipairs(rows) do
@@ -571,6 +590,11 @@ local function buildFeaturePage(entry)
 		page.rows[#page.rows + 1] = row
 	end
 
+	if feature.pageExtra then
+		local ok, extra = ns.SafeCall(feature.pageExtra, page, ns.SettingsKit)
+		if ok and type(extra) == "table" and extra.SetPoint then page.extra = extra end
+	end
+
 	if feature.info then
 		local box = CreateFrame("Frame", nil, page)
 		box.bg = colorTex(box:CreateTexture(nil, "BACKGROUND"), "field")
@@ -613,6 +637,13 @@ local function buildFeaturePage(entry)
 			row.switch:SetChecked(PathPack:GetFeatureOption(module.id, feature.id, row.option.key) and true or false)
 			row.switch:SetSwitchEnabled(available and enabled)
 			row:SetAlpha((available and enabled) and 1 or 0.6)
+		end
+		if self.extra then
+			self.extra:ClearAllPoints()
+			self.extra:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, 0)
+			self.extra:SetPoint("RIGHT", self, "RIGHT", 0, 0)
+			if self.extra.Refresh then ns.SafeCall(self.extra.Refresh, self.extra, available, enabled) end
+			last = self.extra
 		end
 		if self.info then
 			self.info:ClearAllPoints()

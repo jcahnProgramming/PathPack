@@ -12,7 +12,7 @@
 -- Listeners registered with Theme:OnChanged are called whenever a value changes, so open windows
 -- can re-read their tokens. Keep Get's name, arguments and return values stable.
 --
--- Status colors (buff.*) are the same in every preset.
+-- Status colors (buff.*), XP source colors (xp.*, 0.5.0) and danger colors are the same in every preset.
 --
 -- Font: font.primary is LibSharedMedia-3.0's "Expressway" (registered by ElvUI) when available,
 -- otherwise the standard game font. ElvUI may register it after PathPack loads, so it is resolved
@@ -167,6 +167,15 @@ local DEFAULTS = {
 	["buff.missing"]     = { kind = "color", value = { 0.35, 0.35, 0.35, 0.60 } }, -- doesn't have the buff
 	["buff.unknown"]     = { kind = "color", value = { 0.25, 0.30, 0.40, 0.60 } }, -- state hidden (secret)
 	["buff.estimated"]   = { kind = "color", value = { 0.82, 0.82, 0.82, 0.80 } }, -- snapshot-driven time: dimmed text + corner dot
+	-- TTL History (0.5.0): XP source colors. Same in every preset.
+	["xp.quests"]        = { kind = "color", value = hex("#4da3ff") },
+	["xp.kills"]         = { kind = "color", value = hex("#e8743b") },
+	["xp.exploration"]   = { kind = "color", value = hex("#b07cf0") },
+	["xp.other"]         = { kind = "color", value = hex("#8c8c8c") },
+	["xp.rested"]        = { kind = "color", value = hex("#6ad0c8") },
+	-- Destructive actions (confirm strips, "Clear" buttons). Same in every preset.
+	["danger"]           = { kind = "color", value = hex("#e05a5a") },
+	["danger.soft"]      = { kind = "color", value = { 0.88, 0.35, 0.35, 0.16 } },
 }
 -- Preset-driven color tokens; the Dark preset is the default.
 for token, value in pairs(darkTokens) do DEFAULTS[token] = { kind = "color", value = value } end
