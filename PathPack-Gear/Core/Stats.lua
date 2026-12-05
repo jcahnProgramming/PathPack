@@ -1,12 +1,22 @@
 -- PathPack - Gear: item info and stats, cached per item link.
 --
--- Stats.Get(link) -> info | nil (nil while the client hasn't loaded the item yet; the tooltip
--- refreshes itself when it has, and the next call succeeds). info:
---   { link, itemID, equipLoc, classID, subclassID, minLevel,
---     stats = { [internal stat] = value },   -- Data/StatKeys.lua
---     raw = { [raw key] = value },           -- exactly what GetItemStats returned
---     unknown = { raw keys StatKeys didn't know } }
--- Item data doesn't change during a session, so entries are never invalidated.
+-- Stats.Get(link) -> info, state
+--   info:  { link, itemID, equipLoc, classID, subclassID, minLevel,
+--            stats = { [internal stat] = value },   -- Data/StatKeys.lua
+--            raw = { [raw key] = value },           -- what GetItemStats returned
+--            unknown = { raw keys StatKeys didn't know },
+--            readVia = "link" | "itemString" | "itemID" | "none (no stats)" }
+--   state: "ready" | "loading" (info is nil: data not here yet, a load was requested and
+--          ns:NotifyChanged("itemdata") fires when it arrives) | "invalid" (not an item link)
+--
+-- "Couldn't read" is never "no stats" (0.1.0 bug: an empty read was cached as an item with no
+-- stats, so equipped items scored 0). A read only counts when:
+--   - GetItemInfo has the item (name), and
+--   - GetItemStats returns at least one key, trying the full link, then the bare item string,
+--     then "item:<id>" (logged when a fallback was needed); or
+--   - the item finished loading (Item:ContinueOnItemLoad, or GET_ITEM_INFO_RECEIVED, plus a
+--     short retry) and GetItemStats still returns nothing: then it really has no stats.
+-- Ready items are cached for the session (item data doesn't change).
 local _, ns = ...
 
 local Stats = {}
@@ -19,8 +29,14 @@ local getItemInfoInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfo
 Stats.API_NAME = (C_Item and C_Item.GetItemStats) and "C_Item.GetItemStats"
 	or (GetItemStats and "GetItemStats") or "none"
 
-local cache = {}
+local RETRY_DELAY = 0.3 -- after the load callback, before an empty read is trusted
+local LOAD_TIMEOUT = 3  -- a load callback that never comes still ends the "loading" state
+
+local cache = {}       -- [link] = info
 local cacheCount = 0
+local requested = {}   -- [link] = true while a load is pending
+local settled = {}     -- [link] = true once loading finished (an empty read is now trusted)
+local byItemID = {}    -- [itemID] = { [link] = true }, for GET_ITEM_INFO_RECEIVED
 
 local function safe(fn, ...)
 	if type(fn) ~= "function" then return nil end
@@ -38,6 +54,27 @@ function Stats.Raw(link)
 	return copy
 end
 
+local function nonEmpty(t)
+	return type(t) == "table" and next(t) ~= nil
+end
+
+-- Reads stats with the link fallbacks. -> raw, via | nil
+function Stats.ReadRaw(link)
+	local raw = Stats.Raw(link)
+	if nonEmpty(raw) then return raw, "link" end
+	local itemString = link:match("item:[%-%d:]+")
+	if itemString and itemString ~= link then
+		raw = Stats.Raw(itemString)
+		if nonEmpty(raw) then return raw, "itemString" end
+	end
+	local id = itemString and itemString:match("^item:(%d+)")
+	if id and ("item:" .. id) ~= itemString then
+		raw = Stats.Raw("item:" .. id)
+		if nonEmpty(raw) then return raw, "itemID" end
+	end
+	return nil
+end
+
 -- Basic item facts. Instant ones work for uncached items; minLevel needs GetItemInfo.
 function Stats.Info(link)
 	local itemID, _, _, equipLoc, _, classID, subclassID = safe(getItemInfoInstant, link)
@@ -49,21 +86,80 @@ function Stats.Info(link)
 	}
 end
 
+---------------------------------------------------------------------------
+-- Loading
+---------------------------------------------------------------------------
+local function finish(link)
+	if not requested[link] then return end
+	requested[link] = nil
+	C_Timer.After(RETRY_DELAY, function()
+		settled[link] = true
+		ns:NotifyChanged("itemdata")
+	end)
+end
+
+local function requestLoad(link, itemID)
+	if requested[link] or settled[link] then return end
+	requested[link] = true
+	if itemID then
+		byItemID[itemID] = byItemID[itemID] or {}
+		byItemID[itemID][link] = true
+	end
+	safe(getItemInfo, link) -- asks the client for the item if it doesn't have it
+	if Item and Item.CreateFromItemLink then
+		local ok, item = pcall(Item.CreateFromItemLink, Item, link)
+		if ok and item and not item:IsItemEmpty() then
+			pcall(item.ContinueOnItemLoad, item, function() finish(link) end)
+		end
+	end
+	C_Timer.After(LOAD_TIMEOUT, function() finish(link) end)
+end
+
+ns:On("GET_ITEM_INFO_RECEIVED", function(_, itemID)
+	local links = itemID and byItemID[itemID]
+	if not links then return end
+	byItemID[itemID] = nil
+	for link in pairs(links) do finish(link) end
+end)
+
+---------------------------------------------------------------------------
+-- Get
+---------------------------------------------------------------------------
 function Stats.Get(link)
-	if type(link) ~= "string" or link == "" then return nil end
+	if type(link) ~= "string" or link == "" then return nil, "invalid" end
 	local hit = cache[link]
-	if hit then return hit end
+	if hit then return hit, "ready" end
 	local info = Stats.Info(link)
-	if not (info and info.loaded) then return nil end
-	-- A loaded item with no stats can come back as nil rather than an empty table.
-	local raw = Stats.Raw(link) or {}
-	info.raw = raw
+	if not info then return nil, "invalid" end
+
+	local raw, via
+	if info.loaded then raw, via = Stats.ReadRaw(link) end
+	if not raw then
+		if not (info.loaded and settled[link]) then
+			requestLoad(link, info.itemID)
+			return nil, "loading"
+		end
+		raw, via = {}, "none (no stats)"
+		ns.LogOnce("nostats:" .. link, ("%s: %s returned no stats after the item loaded; scored as an item with no stats"):format(
+			link:match("item:[%-%d:]+") or link, Stats.API_NAME))
+	elseif via ~= "link" then
+		ns.LogOnce("via:" .. link, ("%s: no stats from the full link; read them from the %s instead"):format(
+			link:match("item:[%-%d:]+") or link, via == "itemID" and "bare item id (random-suffix stats lost)" or "item string"))
+	end
+
+	info.raw, info.readVia = raw, via
 	info.stats, info.unknown = ns.StatKeys.Translate(raw, link)
 	cache[link] = info
 	cacheCount = cacheCount + 1
-	return info
+	return info, "ready"
 end
 
 function Stats.CacheCount()
 	return cacheCount
+end
+
+function Stats.LoadingCount()
+	local n = 0
+	for _ in pairs(requested) do n = n + 1 end
+	return n
 end

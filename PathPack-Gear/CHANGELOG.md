@@ -3,6 +3,28 @@
 All notable changes to PathPack - Gear are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.1.1]
+
+Fixes from the first in-game test of 0.1.0: bag items only ever showed green or gray, never a red downgrade, and some showed "+N score" instead of a %.
+
+Cause: an equipped item whose stats couldn't be read was cached as an item with no stats. `Stats.Get` treated an item as ready as soon as `GetItemInfo` had its name. If `GetItemStats` then returned nothing, it stored an empty stat table for the rest of the session. That made the equipped item score 0, and a 0 baseline fell through to the "+N score" display (new − 0, never negative).
+
+### Fixed
+- "Couldn't read" is never 0 any more. An item counts as read only when `GetItemStats` returns stats, or when the item has finished loading (`Item:ContinueOnItemLoad` / `GET_ITEM_INFO_RECEIVED`, plus a short retry) and still has none.
+  - Until then the tooltip says `PathPack-Gear: loading…`. Open tooltips are rebuilt (`RebuildFromTooltipInfo`) when the data arrives.
+  - The total gear score waits the same way. Results that depend on a loading item aren't cached.
+- Stats are read from the full link first, then the bare item string, then `item:<id>`. When a fallback was needed, it's logged once per item.
+- Always a %, never a raw score:
+  - Filled slot: (new − equipped) ÷ equipped. Downgrades are red and negative, and an item with no weighted stats replacing one that has some is −100%.
+  - Empty slot: `+X% (empty slot)`, as a % of the total equipped score. The same formula applies when the equipped item has no weighted stats (`equipped has no weighted stats`).
+  - Only a genuinely 0 total (naked, or nothing weighted) shows `New — no comparable stats yet`.
+
+### Added
+- `/ppgear dumpequipped` writes every equipped slot (1–19) to the debug log: slot id and name, link, how the stats were read, raw stats with each key's mapping, mapped stats, and the score under the current preset. It ends with the total gear score.
+- `/ppgear dumpitem` now also shows the full-link `GetItemStats` key count and how the stats were read. It lists the equipped item(s) the item is compared with (slot, item, score), this item's score, the compared score, the total equipped score and the result kind.
+- `/ppgear status` shows how many items are still loading.
+- `/pggear` works as another name for `/ppgear`.
+
 ## [0.1.0]
 
 Skeleton release: the tooltip line, scoring and slot comparison all work, but every weight is a **placeholder**.

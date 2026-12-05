@@ -76,22 +76,26 @@ end
 
 -- Lines are added once per tooltip build: a post call can run more than once for the same build
 -- (appended tooltip info), so look for our own line first. No state is stored on Blizzard's
--- tooltip frames (taint).
+-- tooltip frames (taint); tooltips we've written to are kept in a local weak set.
 local MARKER = "PathPack-Gear:"
-local function alreadyShown(tooltip)
+local LOADING = "loading…"
+local touched = setmetatable({}, { __mode = "k" })
+
+-- -> the text of our line on this tooltip, or nil
+local function ourLine(tooltip)
 	local name = tooltip.GetName and tooltip:GetName()
-	if not name then return false end
+	if not name then return nil end
 	for i = tooltip:NumLines(), 1, -1 do
 		local fs = _G[name .. "TextLeft" .. i]
 		if fs then
 			local ok, text = pcall(fs.GetText, fs)
 			if ok and type(text) == "string" then
 				local found, hit = pcall(string.find, text, MARKER, 1, true) -- pcall: secret values
-				if found and hit then return true end
+				if found and hit then return text end
 			end
 		end
 	end
-	return false
+	return nil
 end
 
 local function handle(tooltip, data, viaScript)
@@ -101,7 +105,7 @@ local function handle(tooltip, data, viaScript)
 	ns.lastHoveredLink = link
 	if not ns.GetSetting("showTooltip") then return end
 	if isComparisonTooltip(tooltip) or isEquippedOnPlayer(tooltip) then return end
-	if alreadyShown(tooltip) then return end
+	if ourLine(tooltip) then return end
 
 	-- Only the game's own lines are read for red requirement text.
 	local blizzardLines = tooltip:NumLines()
@@ -113,6 +117,7 @@ local function handle(tooltip, data, viaScript)
 	if not result then return end
 	local main, why = ns.Score.Format(result)
 	tooltip:AddLine(main)
+	touched[tooltip] = true
 	if why and ns.GetSetting("showWhy") then tooltip:AddLine(why, WHY_R, WHY_G, WHY_B, true) end
 	if viaScript then tooltip:Show() end -- the data path calls Show itself after post calls
 end
@@ -142,5 +147,19 @@ ns:On("PLAYER_LOGIN", function()
 		Tooltip.method, ns.Stats.API_NAME, ns.hasCore and "PathPack core: yes" or tostring(ns.coreNote)))
 	if Tooltip.method == "none" then
 		ns.Print("this client has no item tooltip hook PathPack - Gear knows; tooltips are off. /ppgear status")
+	end
+end)
+
+-- Item data arrived: rebuild open tooltips still showing "loading…", so the real line appears
+-- without moving the mouse. RebuildFromTooltipInfo re-runs the tooltip's own data request.
+ns:OnChanged(function(reason)
+	if reason ~= "itemdata" then return end
+	for tooltip in pairs(touched) do
+		if tooltip:IsShown() and tooltip.RebuildFromTooltipInfo then
+			local text = ourLine(tooltip)
+			if text and text:find(LOADING, 1, true) then
+				ns.SafeCall(tooltip.RebuildFromTooltipInfo, tooltip)
+			end
+		end
 	end
 end)

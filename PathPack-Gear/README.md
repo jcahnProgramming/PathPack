@@ -52,9 +52,13 @@ Forever stat notes the model has to cover:
 - `/ppgear status` shows the version, PathPack core, class, preset, where the weights come from
   (placeholder, generic or researched) and which tooltip hook is in use.
 - `/ppgear dumpitem` writes the hovered item's raw stat table to the debug log, with how each key
-  maps, the item's score and its tooltip text. You can also pass a link: `/ppgear dumpitem
+  maps, the item's score, the equipped item(s) it's compared with and their scores, and its tooltip
+  text. You can also pass a link: `/ppgear dumpitem
   <shift-click an item>`.
-- `/ppgear debug` opens the debug log filtered to PathPack - Gear.
+- `/ppgear dumpequipped` writes every equipped slot to the debug log: slot id, link, raw and mapped
+  stats, and its score under your preset. It ends with the total gear score.
+- `/ppgear debug` opens the debug log filtered to PathPack - Gear. `/pggear` works as well as
+  `/ppgear`.
 
 ### How items are compared
 
@@ -68,9 +72,15 @@ Forever stat notes the model has to cover:
 | Off hand, shield, held in off hand | Your off hand. With a two-hander equipped, the two-hander |
 | Ranged, thrown, wand, libram/idol/totem | The ranged/relic slot |
 
-- Filled slot: (new − equipped) ÷ equipped.
-- Empty slot: the gain as a % of your total equipped score. If that total is 0, it shows
-  `+N score · New slot`.
+- Filled slot: (new − equipped) ÷ equipped. Downgrades are red and negative. An item with no
+  weighted stats replacing one that has some is −100%.
+- Empty slot: `+X% (empty slot)`, the new item's score as a % of your total equipped score. The
+  same applies when the equipped item has no weighted stats (`equipped has no weighted stats`).
+- Only when your total equipped score is genuinely 0 (naked, or nothing weighted) does it say
+  `New — no comparable stats yet`. A raw score is never shown.
+- While the item, or an equipped item it's compared with, isn't loaded yet, the line says
+  `PathPack-Gear: loading…`, and the tooltip updates itself when the data arrives. An item that
+  can't be read is never counted as 0.
 - Items you can't use show **Can't use** instead of a %. That covers an armor or weapon type your
   class can never equip, and anything the game marks red on the tooltip (class, untrained skill,
   profession, reputation). Items above your level show **Usable at level N**.

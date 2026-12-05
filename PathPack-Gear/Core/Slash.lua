@@ -8,6 +8,8 @@
 --   /ppgear dumpitem [link]  the item's raw GetItemStats table (with how each key maps), its
 --                            score and tooltip text, written to the debug log. Without a link:
 --                            the item under the mouse, or the last item tooltip shown
+--   /ppgear dumpequipped     every equipped slot (id, link, raw stats, mapped stats, score under
+--                            the current preset) and the total gear score, to the debug log
 --   /ppgear debug            open the debug log filtered to PathPack - Gear (without PathPack:
 --                            the last lines of the built-in buffer, in chat)
 --   /ppgear help             list commands
@@ -41,8 +43,8 @@ local function printStatus()
 	local unknown = {}
 	for key in pairs(ns.StatKeys.unknownSeen) do unknown[#unknown + 1] = key end
 	table.sort(unknown)
-	line(("Stats API: %s. Items read: %d, results cached: %d. Unknown stat keys this session: %s"):format(ns.Stats.API_NAME,
-		ns.Stats.CacheCount(), ns.Score.CacheCount(), #unknown > 0 and table.concat(unknown, ", ") or "none"))
+	line(("Stats API: %s. Items read: %d, loading: %d, results cached: %d. Unknown stat keys this session: %s"):format(ns.Stats.API_NAME,
+		ns.Stats.CacheCount(), ns.Stats.LoadingCount(), ns.Score.CacheCount(), #unknown > 0 and table.concat(unknown, ", ") or "none"))
 end
 
 local function listPresets()
@@ -127,6 +129,79 @@ local function tooltipTextLines(link)
 	return out
 end
 
+local SLOT_NAMES = {
+	"head", "neck", "shoulder", "shirt", "chest", "waist", "legs", "feet", "wrist", "hands",
+	"ring 1", "ring 2", "trinket 1", "trinket 2", "back", "main hand", "off hand", "ranged/relic", "tabard",
+}
+
+local function newOutput()
+	local out = {}
+	local function add(fmt, ...)
+		out[#out + 1] = select("#", ...) > 0 and fmt:format(...) or fmt
+	end
+	return out, add
+end
+
+-- Debug log with PathPack (then opened), chat without it.
+local function emit(out, what)
+	if ns.HasDebugLog() then
+		ns.Log(table.concat(out, "\n"))
+		ns.OpenLog()
+	else
+		ns.Print(what .. " (PathPack isn't installed, so this goes to chat):")
+		for _, text in ipairs(out) do print(text) end
+	end
+end
+
+-- Item facts, read state, raw stats (each key's mapping), mapped stats and score. -> info | nil
+local function itemLines(add, link, indent)
+	local itemString = link:match("item:[%-%d:]+") or link
+	local info = ns.Stats.Info(link)
+	add("%s%s", indent, itemString)
+	if not info then
+		add("%snot an item link the client knows", indent)
+		return nil
+	end
+	add("%sitem %s, equipLoc %s, class %s / subclass %s, required level %s, item info loaded %s", indent, tostring(info.itemID),
+		tostring(info.equipLoc), tostring(info.classID), tostring(info.subclassID), tostring(info.minLevel), info.loaded and "yes" or "no")
+	local direct = ns.Stats.Raw(link)
+	local directCount = 0
+	if direct then for _ in pairs(direct) do directCount = directCount + 1 end end
+	add("%s%s(full link): %s", indent, ns.Stats.API_NAME, direct and (directCount .. " keys") or "nil")
+
+	local got, state = ns.Stats.Get(link)
+	if not got then
+		add("%sstate: %s%s", indent, state, state == "loading" and " (load requested; run again in a second)" or "")
+		return info
+	end
+	add("%sstate: ready, stats read via %s", indent, tostring(got.readVia))
+	local keys = {}
+	for k in pairs(got.raw) do keys[#keys + 1] = k end
+	table.sort(keys)
+	for _, k in ipairs(keys) do
+		add("%s  %s = %s   %s", indent, tostring(k), tostring(got.raw[k]), ns.StatKeys.Describe(k))
+	end
+	local names = {}
+	for stat in pairs(got.stats) do names[#names + 1] = stat end
+	table.sort(names)
+	local parts = {}
+	for _, stat in ipairs(names) do parts[#parts + 1] = stat .. " " .. ns.FormatNumber(got.stats[stat]) end
+	add("%smapped: %s", indent, #parts > 0 and table.concat(parts, ", ") or "(nothing)")
+	if #got.unknown > 0 then add("%sUNKNOWN keys: %s (add them to Data/StatKeys.lua)", indent, table.concat(got.unknown, ", ")) end
+
+	local preset = ns.Presets.Current()
+	if preset then
+		local contrib = {}
+		for _, stat in ipairs(names) do
+			local w = preset.weights[stat]
+			if w and w ~= 0 then contrib[#contrib + 1] = ("%s %s x %s"):format(stat, ns.FormatNumber(got.stats[stat]), tostring(w)) end
+		end
+		add("%sscore: %.2f = %s", indent, ns.Score.Of(got.stats, preset.weights),
+			#contrib > 0 and table.concat(contrib, " + ") or "0 (no weighted stats)")
+	end
+	return info
+end
+
 local function dumpItem(rest)
 	local link, where = linkFromArgs(rest), "from the command"
 	if not link then link, where = hoveredLink() end
@@ -135,65 +210,60 @@ local function dumpItem(rest)
 		return
 	end
 
-	local out = {}
-	local function add(fmt, ...) out[#out + 1] = select("#", ...) > 0 and fmt:format(...) or fmt end
-	local itemString = link:match("item:[%-%d:]+") or link
-	local info = ns.Stats.Info(link)
-	add("/ppgear dumpitem (%s): %s", where, itemString)
-	if not info then
-		add("  not an item link the client knows")
-	else
-		add("  item %s, equipLoc %s, class %s / subclass %s, required level %s, loaded %s", tostring(info.itemID), tostring(info.equipLoc),
-			tostring(info.classID), tostring(info.subclassID), tostring(info.minLevel), info.loaded and "yes" or "NO (asked the client; run again in a second)")
-	end
-	local raw = ns.Stats.Raw(link)
-	if not raw then
-		add("  %s returned nothing (item not loaded yet, or no stats)", ns.Stats.API_NAME)
-	else
-		local keys = {}
-		for k in pairs(raw) do keys[#keys + 1] = k end
-		table.sort(keys)
-		add("  %s returned %d keys:", ns.Stats.API_NAME, #keys)
-		for _, k in ipairs(keys) do
-			add("    %s = %s   %s", tostring(k), tostring(raw[k]), ns.StatKeys.Describe(k))
-		end
-		local stats, unknown = ns.StatKeys.Translate(raw, itemString)
-		local names = {}
-		for s in pairs(stats) do names[#names + 1] = s end
-		table.sort(names)
-		local parts = {}
-		for _, s in ipairs(names) do parts[#parts + 1] = s .. " " .. ns.FormatNumber(stats[s]) end
-		add("  translated: %s", #parts > 0 and table.concat(parts, ", ") or "(nothing)")
-		if #unknown > 0 then add("  UNKNOWN keys: %s (add them to Data/StatKeys.lua)", table.concat(unknown, ", ")) end
-
-		local preset = ns.Presets.Current()
-		if preset then
-			local contrib = {}
-			for _, s in ipairs(names) do
-				local w = preset.weights[s]
-				if w and w ~= 0 then contrib[#contrib + 1] = ("%s %s x %s"):format(s, ns.FormatNumber(stats[s]), tostring(w)) end
-			end
-			add("  score with %s (%s): %.2f = %s", preset.id, preset.source, ns.Score.Of(stats, preset.weights),
-				#contrib > 0 and table.concat(contrib, " + ") or "0 (no weighted stats)")
-		end
-		local result = info and ns.Score.Evaluate(link)
+	local out, add = newOutput()
+	add("/ppgear dumpitem (%s):", where)
+	local info = itemLines(add, link, "  ")
+	if info then
+		local result = ns.Score.Evaluate(link)
 		if result then
+			add("  comparison (%s): kind %s", result.preset.id, result.kind)
+			if result.kind == "loading" then
+				add("    the item or an equipped item it's compared with is still loading; run again in a second")
+			elseif result.newScore then
+				add("    this item: %.2f", result.newScore)
+				if #result.items == 0 then
+					add("    compared with: %s", result.against or "?")
+				end
+				for _, item in ipairs(result.items or {}) do
+					add("    compared with slot %d (%s): %s = %.2f", item.slot, SLOT_NAMES[item.slot] or "?",
+						item.link:match("item:[%-%d:]+") or item.link, item.score)
+				end
+				if result.oldScore then add("    compared score: %.2f (%s)", result.oldScore, tostring(result.against)) end
+				add("    total equipped score: %.2f", result.total or 0)
+			end
 			local main, why = ns.Score.Format(result)
-			add("  tooltip line (no tooltip checks): %s%s", main, why and (" / " .. why) or "")
-		elseif info and not ns.Score.IsGear(info.equipLoc) then
+			add("  tooltip line (no tooltip red-line check): %s%s", main, why and (" / " .. why) or "")
+		elseif not ns.Score.IsGear(info.equipLoc) then
 			add("  not scored: %s isn't a gear slot PathPack - Gear scores", tostring(info.equipLoc))
 		end
 	end
 	add("  tooltip text (C_TooltipInfo.GetHyperlink):")
 	for _, text in ipairs(tooltipTextLines(link)) do add("    %s", text) end
+	emit(out, "dumpitem")
+end
 
-	if ns.HasDebugLog() then
-		ns.Log(table.concat(out, "\n"))
-		ns.OpenLog()
-	else
-		ns.Print("dumpitem (PathPack isn't installed, so this goes to chat):")
-		for _, text in ipairs(out) do print(text) end
+local function dumpEquipped()
+	local preset = ns.Presets.Current()
+	local out, add = newOutput()
+	add("/ppgear dumpequipped (preset %s):", preset and (preset.id .. ", " .. preset.source) or "none")
+	for slot = 1, 19 do
+		local link = GetInventoryItemLink("player", slot)
+		if not link then
+			add("  slot %d (%s): empty", slot, SLOT_NAMES[slot] or "?")
+		else
+			add("  slot %d (%s): %s", slot, SLOT_NAMES[slot] or "?", link)
+			itemLines(add, link, "    ")
+		end
 	end
+	if preset then
+		local total = ns.Score.TotalEquipped(preset.weights)
+		if total then
+			add("  total gear score (slots 1-18 except the shirt): %.2f", total)
+		else
+			add("  total gear score: not available, an equipped item is still loading; run again in a second")
+		end
+	end
+	emit(out, "dumpequipped")
 end
 
 ---------------------------------------------------------------------------
@@ -217,7 +287,8 @@ local function printHelp()
 	line("/ppgear status - version, class, preset, weights source, tooltip hook")
 	line("/ppgear presets - list your class's presets")
 	line("/ppgear preset <name> - pick a preset (e.g. /ppgear preset renew)")
-	line("/ppgear dumpitem [link] - raw item stats to the debug log (hover an item or pass a link)")
+	line("/ppgear dumpitem [link] - raw item stats and what it's compared with, to the debug log")
+	line("/ppgear dumpequipped - every equipped slot's stats and score, plus the total, to the debug log")
 	line("/ppgear debug - open the debug log for PathPack - Gear")
 end
 
@@ -235,6 +306,8 @@ local function handleSlash(msg)
 		setPreset(rest)
 	elseif cmd == "dumpitem" or cmd == "dump" then
 		dumpItem(rest)
+	elseif cmd == "dumpequipped" or cmd == "dumpgear" then
+		dumpEquipped()
 	elseif cmd == "debug" or cmd == "log" then
 		openDebug()
 	else
@@ -243,6 +316,7 @@ local function handleSlash(msg)
 end
 
 SLASH_PATHPACKGEAR1 = "/ppgear"
+SLASH_PATHPACKGEAR2 = "/pggear" -- common typo; same commands
 SlashCmdList.PATHPACKGEAR = function(msg) ns.SafeCall(handleSlash, msg) end
 
 -- Lines for the header of every debug log copy.
