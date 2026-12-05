@@ -2,7 +2,10 @@
 --   /ppui              open the UI Profiles page of the PathPack settings window
 --   /ppui save <name>  save the current UI as a new profile (same as the page's Save button)
 --   /ppui status       version, schemas, character, discovery, registered addons, profiles and size
---   /ppui debug        raw name / realm / ruleset API results and the character key (0.2.1)
+--   /ppui debug        name / realm / ruleset API results, every AceDB database's keys and the
+--                      storage key, written to PathPack's debug log (opened filtered to
+--                      PathPack - UI); printed to chat only when PathPack is too old to have it
+--   /ppui status stays in chat: it's short and meant to be read there.
 --   /ppui help         list commands
 local _, ns = ...
 if not ns.ok then return end
@@ -81,8 +84,16 @@ local function handleSlash(msg)
 	elseif cmd == "status" then
 		printStatus()
 	elseif cmd == "debug" then
-		ns.Print("Character and ruleset APIs on this client:")
-		for _, text in ipairs(ns.Character.DebugLines()) do line(text) end
+		local lines = ns.Character.DebugLines()
+		if ns.HasDebugLog() then
+			local core = ns.PathPack
+			core:DebugLog(ns.LOG_SOURCE, ("/ppui debug (%s):"):format(ns.Character.CurrentDisplay()))
+			for _, text in ipairs(lines) do core:DebugLog(ns.LOG_SOURCE, "  " .. text) end
+			core:OpenDebugLog(ns.LOG_SOURCE)
+		else
+			ns.Print("Your PathPack is too old for the debug log window; update PathPack. Printing here instead:")
+			for _, text in ipairs(lines) do line(text) end
+		end
 	elseif cmd == "save" then
 		if rest == "" then
 			ns.Print("Usage: /ppui save <profile name>")
@@ -94,9 +105,23 @@ local function handleSlash(msg)
 		line("/ppui - open the UI Profiles page in the PathPack settings")
 		line("/ppui save <name> - save the current UI as a new profile (ticked addons)")
 		line("/ppui status - version, schemas, character, detected addons, profiles and stored size")
-		line("/ppui debug - raw realm / ruleset / name API results and the character key")
+		line("/ppui debug - name / ruleset APIs and AceDB keys, in the PathPack debug log")
 	end
 end
 
 SLASH_PATHPACKUI1 = "/ppui"
 SlashCmdList.PATHPACKUI = function(msg) ns.SafeCall(handleSlash, msg) end
+
+-- Lines for the header of every debug log copy (PathPack:AddDebugLogHeader).
+if ns.HasDebugLog() and type(ns.PathPack.AddDebugLogHeader) == "function" then
+	ns.PathPack:AddDebugLogHeader(ns.LOG_SOURCE, function()
+		local db, charDB = ns:GetDB(), ns:GetCharDB()
+		local mode = ns.Discovery.GetMetadataMode()
+		return {
+			("%s, schema account %s / character %s (this version %d / %d)"):format(ns.FormatVersion and ns.FormatVersion(PathPackUI.VERSION) or tostring(PathPackUI.VERSION),
+				db and tostring(db.schemaVersion) or "?", charDB and tostring(charDB.schemaVersion) or "?", ns.SCHEMA_VERSION, ns.CHAR_SCHEMA_VERSION),
+			("storage key %q, SavedVariables source %s, %d addons detected, %d profiles (%s)"):format((ns.Character.Key()), tostring(mode or "-"),
+				ns.Discovery.Count(), ns:CountProfiles(), ns.Profiles.FormatBytes(ns.Profiles.TotalBytes())),
+		}
+	end)
+end

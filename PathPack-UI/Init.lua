@@ -56,8 +56,17 @@ function ns.Print(msg)
 	core:Print(msg, ns.MODULE_ID)
 end
 
+-- Diagnostics: with a PathPack that has the unified debug log they go there (source
+-- "PathPack - UI"), never to chat; an older PathPack prints them as its debug lines.
 function ns.Debug(msg)
 	core:Debug(msg, ns.MODULE_ID)
+end
+
+ns.LOG_SOURCE = "PathPack - UI"
+
+-- True when the PathPack core has the unified debug log (PathPack:DebugLog / OpenDebugLog).
+function ns.HasDebugLog()
+	return type(core.DebugLog) == "function" and type(core.OpenDebugLog) == "function"
 end
 
 -- Tiny event dispatcher for this addon's files: ns:On(event, handler(event, ...)).

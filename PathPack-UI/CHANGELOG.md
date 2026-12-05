@@ -3,6 +3,18 @@
 All notable changes to PathPack - UI are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.2.3]
+
+Debug output moves to PathPack's unified debug log (needs a PathPack with `PathPack:DebugLog`, added in PathPack's unreleased version).
+
+### Changed
+- `/ppui debug` no longer prints to chat. It writes everything it printed into the PathPack debug log under the source "PathPack - UI", then opens the log window filtered to that source. That covers the name, realm and ruleset API results, one line per AceDB database, and the storage-key summary. With a PathPack too old to have the debug log, it prints to chat as before, with a note to update PathPack.
+- PathPack - UI's diagnostics (SavedVariables discovery mode, registrations, character-key migrations) go to the debug log as "PathPack - UI" lines instead of chat debug lines.
+- `/ppui status` stays in chat: it's short and meant to be read there. So do user-facing messages (save results, the large-profile warning, migration failures); PathPack also copies every chat line into the log.
+
+### Added
+- Every debug log copy's header includes a PathPack - UI block: version, account and character schema versions, storage key, SavedVariables source, detected addon count, profile count and stored size (`PathPack:AddDebugLogHeader`).
+
 ## [0.2.2]
 
 Fixes the AceDB character-key mismatch found in-game (`/ppui debug` on Path Vexley: live `"Path - "`, rebuilt `"Path Vexley"`).

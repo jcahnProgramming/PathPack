@@ -22,7 +22,9 @@ SavedVariables into a named profile. Applying a profile comes in 0.3.0.
   addon and global with its size). Profiles over 5 MB get a warning.
 - `/ppui status` prints the version, schema versions, the character, where SavedVariables names came
   from (runtime .toc metadata or the fallback sources), detected addons, profiles and total stored size.
-- `/ppui debug` prints the raw name, realm and ruleset API results and the character key.
+- `/ppui debug` writes the raw name, realm and ruleset API results, every AceDB database's keys and
+  the storage key into PathPack's debug log, and opens it filtered to PathPack - UI (copy it with
+  Select all, then Ctrl+C). With an older PathPack it prints them to chat instead.
 
 ## Characters and rulesets
 
@@ -91,6 +93,7 @@ New-Item -ItemType Junction -Path "C:\Program Files (x86)\World of Warcraft\_for
 | 0.2.0 | Snapshot engine: addon discovery, coroutine deep copy into named profiles, profile list (rename, re-capture, delete, details) |
 | 0.2.1 | Fixes: version display, rulesets instead of realms, AceDB-matching character key, data addons off by default |
 | 0.2.2 | Fixes: unique storage key, per-database AceDB keys, shared-key databases flagged |
+| 0.2.3 | Debug output in PathPack's unified debug log |
 | 0.3.0 | Apply engine: AceDB route (a "PathPack: <Name>" profile + `profileKeys`), non-AceDB route (full table replace on the addon's `ADDON_LOADED` via the early loader `!PathPackUI-Loader`), staged then ReloadUI, never in combat, automatic backup + "Undo last swap", diff view |
 | 0.4.0 | Inspect mode: a keybind toggles it; hover highlights UI elements, click opens an info window (owning addon, frame name, Settings / Move via adapters for ElvUI, Bartender4, Plater, Details and Blizzard Edit Mode, with a generic fallback) |
 | 0.5.0 | Blizzard side: Edit Mode layouts, CVars, keybinds, addon enable/disable list per profile |
