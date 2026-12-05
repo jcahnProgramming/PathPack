@@ -39,16 +39,57 @@ local ROLE = {
 }
 ns.ROLE_WEIGHTS = ROLE
 
+-- ASSUMED caps, breakpoints and pressure (0.2.0 stat engine). Caps come from the miss tables in
+-- Forever's own stat pane (Data/Ratings.lua): spell miss vs a boss (+3 levels) 17% with 1% that
+-- can't be removed -> 16%; melee miss vs a boss 9%. Expertise has no cap yet: whether
+-- GetExpertise reports % or expertise points on Forever is unverified (see /ppgear stats).
+-- Tank: uncrittable at 440 defense vs a level-63 boss (5% + 0.04% per skill below 440), worth
+-- 1.5x until then. All of it is checked in each class's research pass.
+local ROLE_SHAPE = {
+	healer = {
+		pressure = { resource = "mana", level = 0.4 },
+	},
+	caster = {
+		caps = { hit = { cap = 16, unit = "pct", overCapFactor = 0, label = "spell hit cap vs bosses" } },
+		pressure = { resource = "mana", level = 0.2 },
+	},
+	physical = {
+		caps = { hit = { cap = 9, unit = "pct", overCapFactor = 0, label = "hit cap vs bosses" } },
+	},
+	tank = {
+		caps = { hit = { cap = 9, unit = "pct", overCapFactor = 0.3, label = "hit cap vs bosses" } },
+		breakpoints = { { stat = "defense", at = 440, unit = "skill", bonusBelow = 0.5, label = "uncrittable defense (440)" } },
+	},
+}
+
+-- A fresh copy of a role's shape (presets get their own tables: Normalize writes defaults in).
+local function shapeOf(role)
+	local src = ROLE_SHAPE[role] or {}
+	local out = {}
+	if src.caps then
+		out.caps = {}
+		for stat, c in pairs(src.caps) do out.caps[stat] = merge(c) end
+	end
+	if src.breakpoints then
+		out.breakpoints = {}
+		for i, bp in ipairs(src.breakpoints) do out.breakpoints[i] = merge(bp) end
+	end
+	if src.pressure then out.pressure = merge(src.pressure) end
+	return out
+end
+
 local ROLE_LABEL = { healer = "Healer", caster = "Caster DPS", physical = "Physical DPS", tank = "Tank" }
 
 local NOTE = "Generic %s weights (placeholder). This class's own presets arrive in its research pass."
 
-local function spec(name, role, overrides)
+local function spec(name, role, overrides, flavor)
+	local shape = shapeOf(role)
 	return {
 		name = name,
 		role = role,
 		presets = {
-			{ name = ROLE_LABEL[role] .. " (generic)", weights = merge(ROLE[role], overrides), caps = {}, notes = NOTE:format(ROLE_LABEL[role]) },
+			{ name = ROLE_LABEL[role] .. " (generic)", weights = merge(ROLE[role], overrides), caps = shape.caps,
+				breakpoints = shape.breakpoints, pressure = shape.pressure, flavor = flavor, notes = NOTE:format(ROLE_LABEL[role]) },
 		},
 	}
 end
@@ -56,7 +97,7 @@ end
 local CLASSES = {
 	WARRIOR = { spec("Arms / Fury", "physical"), spec("Protection", "tank") },
 	PALADIN = { spec("Holy", "healer"), spec("Protection", "tank"), spec("Retribution", "physical") },
-	HUNTER  = { spec("All specs", "physical", { rangedAttackPower = 0.5, attackPower = 0.1, strength = 0.1, expertise = 0, dps = 9.0 }) },
+	HUNTER  = { spec("All specs", "physical", { rangedAttackPower = 0.5, attackPower = 0.1, strength = 0.1, expertise = 0, dps = 9.0 }, "ranged") },
 	ROGUE   = { spec("All specs", "physical") },
 	SHAMAN  = { spec("Elemental", "caster", { spellDamageNature = 1.0, spellDamageFire = 0.5, spellDamageFrost = 0.3 }),
 		spec("Enhancement", "physical", { intellect = 0.2 }), spec("Restoration", "healer") },

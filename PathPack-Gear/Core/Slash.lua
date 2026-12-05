@@ -5,11 +5,15 @@
 --   /ppgear presets          the presets for your class (current one marked)
 --   /ppgear preset <name>    pick a preset: full id, preset name, or a unique part of it
 --                            ("renew", "dps - raid"); saved per character
---   /ppgear dumpitem [link]  the item's raw GetItemStats table (with how each key maps), its
---                            score and tooltip text, written to the debug log. Without a link:
---                            the item under the mouse, or the last item tooltip shown
---   /ppgear dumpequipped     every equipped slot (id, link, raw stats, mapped stats, score under
---                            the current preset) and the total gear score, to the debug log
+--   /ppgear dumpitem [link]  the item's raw GetItemStats table (with how each key maps), the full
+--                            stat-engine math (current stats used, stats after the swap, per-stat
+--                            value with cap clipping, conversions and their source, the why
+--                            candidates) and the tooltip text, written to the debug log. Without
+--                            a link: the item under the mouse, or the last item tooltip shown
+--   /ppgear dumpequipped     every equipped slot (id, link, raw stats, mapped stats, what it adds
+--                            now under the current preset, per stat) and the total, to the log
+--   /ppgear stats            the current stats snapshot (and which API gave each value), combat
+--                            ratings and the rating -> % conversions (live or estimated), to the log
 --   /ppgear debug            open the debug log filtered to PathPack - Gear (without PathPack:
 --                            the last lines of the built-in buffer, in chat)
 --   /ppgear help             list commands
@@ -45,6 +49,12 @@ local function printStatus()
 	table.sort(unknown)
 	line(("Stats API: %s. Items read: %d, loading: %d, results cached: %d. Unknown stat keys this session: %s"):format(ns.Stats.API_NAME,
 		ns.Stats.CacheCount(), ns.Stats.LoadingCount(), ns.Score.CacheCount(), #unknown > 0 and table.concat(unknown, ", ") or "none"))
+	local snap = ns.Player.Get()
+	local live, est = 0, 0
+	for _, c in pairs(snap.conv) do
+		if c.source == "live" then live = live + 1 else est = est + 1 end
+	end
+	line(("Stat engine: snapshot #%d, conversions %d live / %d estimated. /ppgear stats for details"):format(ns.Player.Builds(), live, est))
 end
 
 local function listPresets()
@@ -191,15 +201,35 @@ local function itemLines(add, link, indent)
 
 	local preset = ns.Presets.Current()
 	if preset then
+		local ctx = ns.Engine.Context(preset)
 		local contrib = {}
 		for _, stat in ipairs(names) do
-			local w = preset.weights[stat]
-			if w and w ~= 0 then contrib[#contrib + 1] = ("%s %s x %s"):format(stat, ns.FormatNumber(got.stats[stat]), tostring(w)) end
+			local w = ctx.w[stat]
+			if w and w ~= 0 then contrib[#contrib + 1] = ("%s %s x %.3f"):format(stat, ns.FormatNumber(got.stats[stat]), w) end
 		end
-		add("%sscore: %.2f = %s", indent, ns.Score.Of(got.stats, preset.weights),
+		add("%sflat score (weights x stats, no caps): %.2f = %s", indent, ns.Score.Of(got.stats, ctx.w),
 			#contrib > 0 and table.concat(contrib, " + ") or "0 (no weighted stats)")
 	end
-	return info
+	return info, got
+end
+
+-- Current amount -> after the swap for every stat that changes, with converted values.
+local function swapLines(add, ctx, cmp, indent)
+	local snap = ctx.snap
+	add("%sstats now -> after the swap (player totals; converted values use the %s flavor):", indent, ctx.flavor)
+	for _, e in ipairs(cmp.list) do
+		local now, src = ns.Player.Amount(snap, e.stat, ctx.flavor)
+		local text = ("%s  %-20s %s"):format(indent, e.stat, now and ("%s -> %s   (%s)"):format(ns.Player.Num(now), ns.Player.Num(now + e.d), src)
+			or ("%+g (no client total)"):format(e.d))
+		local conv, crKey = ns.Player.Conversion(snap, e.stat, ctx.flavor)
+		if conv then
+			local measure, mkey = ns.Player.Measure(snap, e.stat, ctx.flavor)
+			local unit = ns.Ratings.UNIT[crKey] or ""
+			text = text .. ("; %s %s -> %s%s, %.4f%s per point [%s: %s]"):format(mkey or crKey, ns.Player.Num(measure or 0),
+				ns.Player.Num((measure or 0) + e.d * conv.per), unit, conv.per, unit, conv.source, conv.note)
+		end
+		add("%s", text)
+	end
 end
 
 local function dumpItem(rest)
@@ -220,16 +250,24 @@ local function dumpItem(rest)
 			if result.kind == "loading" then
 				add("    the item or an equipped item it's compared with is still loading; run again in a second")
 			elseif result.newScore then
-				add("    this item: %.2f", result.newScore)
 				if #result.items == 0 then
 					add("    compared with: %s", result.against or "?")
 				end
 				for _, item in ipairs(result.items or {}) do
-					add("    compared with slot %d (%s): %s = %.2f", item.slot, SLOT_NAMES[item.slot] or "?",
+					add("    compared with slot %d (%s): %s, adds %.2f now on its own", item.slot, SLOT_NAMES[item.slot] or "?",
 						item.link:match("item:[%-%d:]+") or item.link, item.score)
 				end
-				if result.oldScore then add("    compared score: %.2f (%s)", result.oldScore, tostring(result.against)) end
-				add("    total equipped score: %.2f", result.total or 0)
+				add("  stat engine:")
+				ns.Engine.ContextLines(add, result.ctx, "    ")
+				swapLines(add, result.ctx, result.cmp, "    ")
+				ns.Engine.CompareLines(add, result.ctx, result.cmp, "    ")
+				add("    this item would add: %.2f", result.newScore)
+				if result.oldScore then add("    equipped (%s) adds: %.2f", tostring(result.against), result.oldScore) end
+				add("    all equipped gear adds: %.2f", result.total or 0)
+				if result.pct then
+					add("    result: %+.1f%% = %s", result.pct, result.kind == "pct" and "(new - equipped) / equipped" or "new / all equipped gear")
+				end
+				add("    (full stats snapshot: /ppgear stats)")
 			end
 			local main, why = ns.Score.Format(result)
 			add("  tooltip line (no tooltip red-line check): %s%s", main, why and (" / " .. why) or "")
@@ -246,24 +284,53 @@ local function dumpEquipped()
 	local preset = ns.Presets.Current()
 	local out, add = newOutput()
 	add("/ppgear dumpequipped (preset %s):", preset and (preset.id .. ", " .. preset.source) or "none")
+	local ctx = preset and ns.Engine.Context(preset)
+	if ctx then ns.Engine.ContextLines(add, ctx, "  ") end
 	for slot = 1, 19 do
 		local link = GetInventoryItemLink("player", slot)
 		if not link then
 			add("  slot %d (%s): empty", slot, SLOT_NAMES[slot] or "?")
 		else
 			add("  slot %d (%s): %s", slot, SLOT_NAMES[slot] or "?", link)
-			itemLines(add, link, "    ")
+			local _, got = itemLines(add, link, "    ")
+			if ctx and got then
+				local score, parts = ns.Engine.ItemScore(ctx, got.stats)
+				local list = {}
+				for stat, v in pairs(parts) do
+					local flat = (ctx.w[stat] or 0) * (got.stats[stat] or 0)
+					list[#list + 1] = ("%s %.2f%s"):format(stat, v, math.abs(flat - v) > 0.001 and (" (flat %.2f, CLIPPED)"):format(flat) or "")
+				end
+				table.sort(list)
+				add("    adds now (stat engine): %.2f = %s", score, #list > 0 and table.concat(list, " + ") or "0")
+			end
 		end
 	end
-	if preset then
-		local total = ns.Score.TotalEquipped(preset.weights)
-		if total then
-			add("  total gear score (slots 1-18 except the shirt): %.2f", total)
+	if ctx then
+		local gear = ns.Score.GearStats()
+		if gear then
+			local total, parts = ns.Engine.ItemScore(ctx, gear)
+			add("  all equipped gear adds (slots 1-18 except the shirt): %.2f (flat %.2f)", total, ns.Score.Of(gear, ctx.w))
+			local cmp = ns.Engine.Compare(ctx, gear, {})
+			for _, e in ipairs(cmp.list) do
+				if e.shaped then
+					add("    %s: %s %s now, %s without gear; gear adds %.2f (flat %.2f)", e.stat, ns.Player.Num(e.before), e.shape.unit,
+						ns.Player.Num(e.after), parts[e.stat] or 0, -e.naive)
+				end
+			end
 		else
-			add("  total gear score: not available, an equipped item is still loading; run again in a second")
+			add("  all equipped gear: not available, an equipped item is still loading; run again in a second")
 		end
 	end
 	emit(out, "dumpequipped")
+end
+
+local function dumpStats()
+	local out, add = newOutput()
+	add("/ppgear stats:")
+	ns.Player.DumpLines(add)
+	local preset = ns.Presets.Current()
+	if preset then ns.Engine.ContextLines(add, ns.Engine.Context(preset), "  ") end
+	emit(out, "stats")
 end
 
 ---------------------------------------------------------------------------
@@ -288,7 +355,8 @@ local function printHelp()
 	line("/ppgear presets - list your class's presets")
 	line("/ppgear preset <name> - pick a preset (e.g. /ppgear preset renew)")
 	line("/ppgear dumpitem [link] - raw item stats and what it's compared with, to the debug log")
-	line("/ppgear dumpequipped - every equipped slot's stats and score, plus the total, to the debug log")
+	line("/ppgear dumpequipped - every equipped slot's stats and what it adds, plus the total, to the debug log")
+	line("/ppgear stats - your current stats, ratings and conversions, to the debug log")
 	line("/ppgear debug - open the debug log for PathPack - Gear")
 end
 
@@ -308,6 +376,8 @@ local function handleSlash(msg)
 		dumpItem(rest)
 	elseif cmd == "dumpequipped" or cmd == "dumpgear" then
 		dumpEquipped()
+	elseif cmd == "stats" then
+		dumpStats()
 	elseif cmd == "debug" or cmd == "log" then
 		openDebug()
 	else

@@ -2,20 +2,23 @@
 ## Title: PathPack - Gear
 ## Notes: Shows on every item tooltip what % upgrade it is for your spec and play style, plus why. Works alone; uses PathPack's settings window, theme and debug log when PathPack is installed.
 ## Author: Path
-## Version: 0.1.2
+## Version: 0.2.0
 ## OptionalDeps: PathPack
 ## SavedVariables: PathPackGearDB
 ## SavedVariablesPerCharacter: PathPackGearCharDB
 
 Init.lua
 Data\StatKeys.lua
+Data\Ratings.lua
 Data\Proficiency.lua
 Core\DB.lua
 Core\Presets.lua
 Data\Weights\Generic.lua
 Data\Weights\Priest.lua
 Core\Stats.lua
+Core\Player.lua
 Core\Usability.lua
+Core\Engine.lua
 Core\Score.lua
 Core\Tooltip.lua
 Core\Slash.lua

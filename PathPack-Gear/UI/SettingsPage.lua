@@ -46,7 +46,7 @@ local function build(p, k)
 	showRow:SetPoint("TOPLEFT", page.desc, "BOTTOMLEFT", 0, -12)
 	showRow:SetPoint("RIGHT", page, "RIGHT", 0, 0)
 
-	local whyRow = kit.newSwitchRow(page, "\"Why\" line", "A gray line under it with the biggest stat change, e.g. +18 Healing vs equipped", function(on)
+	local whyRow = kit.newSwitchRow(page, "\"Why\" line", "A gray line under it with the most important reason, e.g. +18 Healing — your main stat, or Pushes you 1.5% over the hit cap (wasted)", function(on)
 		ns.SetSetting("showWhy", on)
 	end)
 	whyRow:SetPoint("TOPLEFT", showRow, "BOTTOMLEFT", 0, 0)

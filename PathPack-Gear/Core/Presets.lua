@@ -6,13 +6,26 @@
 --     specs = {
 --       { name = "Holy", role = "healer", presets = {
 --           { name = "Raid – Renew",
---             weights = { spellHealing = 1.0, ... },  -- internal stat -> value per point
---             caps = {},                               -- reserved for the 0.2.0 stat engine
+--             weights = { spellHealing = 1.0, ... },  -- internal stat -> value per item point
+--             caps = {                                 -- optional (Core/Engine.lua)
+--               hit = { cap = 16, unit = "pct", overCapFactor = 0, label = "hit cap vs bosses" },
+--             },
+--             breakpoints = {                          -- optional
+--               { stat = "defense", at = 440, unit = "skill", bonusBelow = 0.5, label = "..." },
+--             },
+--             pressure = { resource = "mana", level = 0.5,   -- optional, 0..1
+--                          stats = { spirit = 0.5, mp5 = 0.5, intellect = 0.25 } },  -- weight x (1 + level x scale)
+--             mainStat = "spellHealing" | { ... },     -- optional; default: the highest weight(s)
+--             flavor = "spell" | "melee" | "ranged",   -- optional; which hit/crit/haste the preset
+--                                                      -- measures (default from the role)
 --             notes = "",
 --             source = nil },                          -- overrides the class default
 --           ... } },
 --       ... },
 --   })
+-- Cap units: "pct" (hit/crit/haste %, expertise as GetExpertise reports it), "skill" (defense
+-- skill) or "points" (the item's own units). Every cap and breakpoint is `assumed` (shown as
+-- ASSUMED in the dumps) unless the preset is "researched" or it sets assumed = false.
 -- Order matters: the first preset of the first spec is the class default. Registering a class
 -- again replaces it (class files load after Generic.lua, so they override the generic set).
 --
@@ -42,13 +55,57 @@ function Presets.RegisterClass(classFile, def)
 			preset.id = spec.name .. " · " .. preset.name
 			preset.source = preset.source or def.source or "placeholder"
 			if not SOURCES[preset.source] then preset.source = "placeholder" end
-			preset.caps = preset.caps or {}
-			preset.notes = preset.notes or ""
+			Presets.Normalize(preset)
 			list[#list + 1] = preset
 		end
 	end
 	def.list = list
 	classes[classFile] = def
+end
+
+local UNITS = { pct = true, skill = true, points = true }
+
+-- Fills defaults for caps, breakpoints and pressure and drops malformed entries (logged once).
+function Presets.Normalize(preset)
+	local assumedDefault = preset.source ~= "researched"
+	local function bad(what)
+		ns.LogOnce("badPreset:" .. preset.id .. what, ("preset %s: %s ignored"):format(preset.id, what))
+	end
+	local caps = {}
+	for stat, c in pairs(preset.caps or {}) do
+		if type(c) == "table" and type(c.cap) == "number" then
+			c.unit = UNITS[c.unit] and c.unit or "pct"
+			c.overCapFactor = math.max(0, math.min(1, tonumber(c.overCapFactor) or 0))
+			c.label = c.label or (ns.StatKeys.Label(stat):lower() .. " cap")
+			if c.assumed == nil then c.assumed = assumedDefault end
+			caps[stat] = c
+		else
+			bad("cap for " .. tostring(stat) .. " (needs cap = <number>)")
+		end
+	end
+	preset.caps = caps
+	local bps = {}
+	for i, bp in ipairs(preset.breakpoints or {}) do
+		if type(bp) == "table" and type(bp.stat) == "string" and type(bp.at) == "number" and type(bp.bonusBelow) == "number" then
+			if bp.unit ~= nil and not UNITS[bp.unit] then bp.unit = nil end
+			if bp.assumed == nil then bp.assumed = assumedDefault end
+			bps[#bps + 1] = bp
+		else
+			bad("breakpoint " .. i .. " (needs stat, at, bonusBelow)")
+		end
+	end
+	preset.breakpoints = bps
+	if preset.pressure ~= nil then
+		local p = preset.pressure
+		if type(p) == "table" then
+			p.resource = p.resource or "mana"
+			p.level = math.max(0, math.min(1, tonumber(p.level) or 0))
+		else
+			bad("pressure (needs a table)")
+			preset.pressure = nil
+		end
+	end
+	preset.notes = preset.notes or ""
 end
 
 -- Presets.ForClass(classFile) -> ordered array of presets (may be empty).

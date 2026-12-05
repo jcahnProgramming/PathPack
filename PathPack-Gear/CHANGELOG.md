@@ -3,6 +3,64 @@
 All notable changes to PathPack - Gear are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.2.0]
+
+The stat engine: items are valued against your character's **current** stats instead of with flat weights. Every cap, breakpoint and pressure value is still **assumed** (placeholder) until the research passes, starting with Priest in 0.3.0.
+
+### Added
+- **Current stats snapshot** (`Core/Player.lua`). It reads what Forever's own character pane reads:
+  - primaries: `UnitStat`;
+  - armor: `UnitArmor`;
+  - healing: `GetSpellBonusHealing`;
+  - spell damage per school: `GetSpellBonusDamage(2–7)`;
+  - mana regen, casting and not casting: `GetManaRegen`;
+  - Spirit regen: `GetManaRegenFromSpirit`;
+  - crit: `GetSpellCritChance`, `GetCritChance`, `GetRangedCritChance`;
+  - hit: `GetCombatRatingBonus(CR_HIT_*)` plus `GetHitModifier`, `GetRangedHitModifier` or `GetSpellHitModifier`;
+  - haste: `UnitSpellHaste`, `GetMeleeHaste`, `GetRangedHaste`;
+  - expertise, defense, avoidance and attack power: `GetExpertise`, `UnitDefenseSkill`, `GetDodgeChance`, `GetParryChance`, `GetBlockChance`, `UnitAttackPower`.
+
+  It's rebuilt only when a tooltip needs it after the game reports a change: equipment, stats, auras, talents, level, ratings or spell power. A missing function is skipped and listed as "not available".
+- **Live rating conversion.** For each rating, the % per point is `GetCombatRatingBonus(CR) / GetCombatRating(CR)` when you have some of that rating.
+  - Without any, it falls back to `Data/Ratings.lua`, marked **estimated**: TBC-curve values at level 60, scaled by level.
+  - Intellect → spell crit uses `GetSpellCritChanceFromStat`, and Agility → crit uses `GetCritChanceFromStat`, each with a per-class fallback.
+  - Spirit → mana regen and Intellect → mana (`MANA_PER_INTELLECT`) are converted too.
+- **Preset model**: `caps`, `breakpoints`, `pressure`, `mainStat` and `flavor` (spell, melee or ranged). The format is in `Core/Presets.lua` and the README.
+  - Malformed entries are dropped and logged once.
+  - Caps and breakpoints show as `ASSUMED` in the dumps unless the preset is `researched`.
+- **Assumed values**, all from the miss tables in Forever's stat pane:
+  - Shadow DPS hit caps: Raid 16%, Group 5%, Solo 3%.
+  - Generic caps: caster spell hit 16%; physical hit 9% (hunters measure ranged); tank hit 9% plus a defense breakpoint at 440.
+  - Mana pressure on the Holy presets (0.3, 0.5, 0.6), the Shadow presets (0.4, 0.3, 0.3), generic healer (0.4) and generic caster (0.2).
+- **Swap evaluation** (`Core/Engine.lua`):
+  - The equipped item's value is what it adds now: value(current) − value(current − equipped).
+  - The new item's value is what it would add in its place: value(current − equipped + new) − value(current − equipped).
+  - Each stat is worth its weight up to a cap, × `overCapFactor` past it, and × (1 + `bonusBelow`) under a breakpoint.
+  - So an item that pushes you past a cap only gets credit for the part below it, and losing a stat that leaves you still capped costs about nothing.
+  - Two-hander comparisons score main hand + off hand together.
+- **A real why line.** The most important reason is chosen from these templates:
+  - `+18 Healing — your main stat`;
+  - `-2.0% hit, but you'd still be capped`;
+  - `Pushes you 1.5% over the spell hit cap vs bosses (wasted)`;
+  - `+14 Spirit — mana is your weakest link` (only at pressure 0.5 or more);
+  - `Loses 12 Intellect (-0.20% crit, -180 mana)`;
+  - `+5 Defense — you're below the uncrittable defense (440)`.
+
+  Converted values come from the live conversion; estimated ones are marked `~`. Situational stats keep `(vs humanoids only)`. Rings, trinkets and weapons end with `· vs your weaker ring` and so on.
+- `/ppgear stats` writes the snapshot (each value with the function that supplied it), every combat rating, and the conversions (live or estimated, with the numbers behind them) to the debug log. It also writes the client's hit-cap tooltip text, if the client has one, and the current preset's caps.
+- `/ppgear status` shows the snapshot count and how many conversions are live or estimated.
+
+### Changed
+- `/ppgear dumpitem` shows the full math:
+  - the preset's caps with your current value and its source;
+  - your stats now and after the swap, with converted values and their source;
+  - per stat: d, weight (with the pressure multiplier), naive value, real value, `CLIPPED` where a cap cut it;
+  - what the equipped and new items add;
+  - every why candidate, with the chosen one marked.
+- `/ppgear dumpequipped` shows what each slot adds now, per stat and marked `CLIPPED` where a cap applies, and where you stand against each cap with and without your gear.
+- The score cache key now includes a short hash of your current stats. A buff that moves a capped stat re-scores; other aura changes keep the cache.
+- An equipped item that adds nothing now (only stats past a cap, or nothing weighted) reads `(equipped adds nothing now)`; it used to say `(equipped has no weighted stats)`.
+
 ## [0.1.2]
 
 Stat mapping fixes from `/ppgear dumpequipped` in-game: all equipped slots read "ready" with a total gear score of 477.8 under Holy · Raid – General heals, but the dump showed wrong units, double counting and unmapped keys.

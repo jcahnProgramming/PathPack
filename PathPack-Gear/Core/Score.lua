@@ -1,13 +1,16 @@
 -- PathPack - Gear: scoring and slot comparison.
 --
--- score(item) = Σ weight × stat, with the current preset's weights (Core/Presets.lua). 0.2.0
--- replaces the flat weights with values computed against the player's current stats.
+-- Scores come from the stat engine (Core/Engine.lua): an item's value is what it changes in the
+-- player's CURRENT stats (Core/Player.lua) under the preset's weights, caps, breakpoints and
+-- pressure. For a filled slot, old = what the equipped item(s) add now, new = what this item would
+-- add in their place; new - old = value(stats after the swap) - value(stats now).
 --
 -- Score.Evaluate(link [, tooltip, blizzardLines]) -> result | nil (nil = not gear). result.kind:
 --   "pct"      filled slot: pct = (new - old) / old × 100 (an item with no weighted stats
 --              against one that has some is -100%)
 --   "empty"    empty slot:  pct = new / total equipped score × 100
---   "unweighted" the compared item has no weighted stats (score 0) but the rest of the gear
+--   "unweighted" the compared item adds nothing now (no weighted stats, or only stats past a
+--              cap) but the rest of the gear
 --              does: pct = new / total equipped score × 100, like an empty slot
 --   "nostats"  the total equipped score is genuinely 0 (naked, or nothing weighted):
 --              "New — no comparable stats yet"
@@ -16,7 +19,8 @@
 --   "level"    level = required level ("Usable at level N")
 --   "cantuse"  reason = why
 -- plus preset, newScore, oldScore, total, against (for the why line), items (the equipped items
--- compared with: { slot, link, score }) and why = { stat, delta }. A raw score is never shown.
+-- compared with: { slot, link, score }), cmp (Engine.Compare: per-stat math and why candidates)
+-- and why = the chosen candidate { stat, kind, text }. A raw score is never shown.
 --
 -- Slots (inventory slot ids): head 1, neck 2, shoulder 3, chest 5, waist 6, legs 7, feet 8,
 -- wrist 9, hands 10, rings 11/12, trinkets 13/14, back 15, main hand 16, off hand 17,
@@ -30,8 +34,9 @@
 --     equipped, with the two-hander.
 --   - Ranged, thrown, wands, relics (librams, idols, totems): with slot 18.
 --
--- Results are cached per item link together with a hash of the equipped gear and the preset id;
--- the cache is cleared on equipment, level, talent, skill and preset changes.
+-- Results are cached per item link with a key of the preset id, a hash of the equipped gear and
+-- the stats snapshot hash (Core/Player.lua), so a buff that moves a capped stat re-scores, and
+-- one that doesn't keeps the cache. Cleared on equipment, level, talent, skill and preset changes.
 local _, ns = ...
 
 local Score = {}
@@ -63,7 +68,7 @@ local NEUTRAL_PCT = 0.5 -- within ±0.5% shows gray
 ---------------------------------------------------------------------------
 -- Scoring
 ---------------------------------------------------------------------------
--- Score.Of(stats, weights) -> total
+-- Score.Of(stats, weights) -> Σ weight × stat (flat, no caps: the "naive" value in dumps)
 function Score.Of(stats, weights)
 	local total = 0
 	for stat, value in pairs(stats) do
@@ -98,16 +103,24 @@ local function sumStats(list)
 	return out
 end
 
--- Total score of everything equipped (slots 1-18 except the shirt), or nil while an equipped
--- item isn't loaded yet (never counted as 0).
-function Score.TotalEquipped(weights)
-	local total = 0
+-- Score.GearStats() -> the summed stats of everything equipped (slots 1-18 except the shirt), or
+-- nil while an equipped item isn't loaded yet (never counted as 0).
+function Score.GearStats()
+	local parts = {}
 	for _, slot in ipairs(GEAR_SLOTS) do
 		local info, link = equipped(slot)
 		if link and not info then return nil end
-		if info then total = total + Score.Of(info.stats, weights) end
+		if info then parts[#parts + 1] = info.stats end
 	end
-	return total
+	return sumStats(parts)
+end
+
+-- Score.TotalEquipped(ctx) -> what all equipped gear adds now (V(current) - V(current - gear)),
+-- or nil while an item is loading.
+function Score.TotalEquipped(ctx)
+	local gear = Score.GearStats()
+	if not gear then return nil end
+	return (ns.Engine.ItemScore(ctx, gear))
 end
 Score.GEAR_SLOTS = GEAR_SLOTS
 
@@ -116,12 +129,12 @@ Score.GEAR_SLOTS = GEAR_SLOTS
 ---------------------------------------------------------------------------
 -- -> baseline = { stats, score, against } | nil (= empty slot), pending (true when an equipped
 -- item isn't loaded yet: don't show or cache anything this time)
-local function baselineFor(rule, slots, weights)
+local function baselineFor(rule, slots, ctx)
 	local function one(slot, against)
 		local info, link = equipped(slot)
 		if not link then return nil end
 		if not info then return nil, true end -- loading (or unreadable): never a 0 baseline
-		local score = Score.Of(info.stats, weights)
+		local score = (ns.Engine.ItemScore(ctx, info.stats))
 		return { stats = info.stats, score = score, against = against, items = { { slot = slot, link = link, score = score } } }
 	end
 
@@ -143,10 +156,12 @@ local function baselineFor(rule, slots, weights)
 			m.against = "your two-hander"
 			return m
 		end
-		local parts, score, items = {}, 0, {}
-		if m then parts[#parts + 1] = m.stats; score = score + m.score; items[#items + 1] = m.items[1] end
-		if o then parts[#parts + 1] = o.stats; score = score + o.score; items[#items + 1] = o.items[1] end
-		return { stats = sumStats(parts), score = score, items = items,
+		local parts, items = {}, {}
+		if m then parts[#parts + 1] = m.stats; items[#items + 1] = m.items[1] end
+		if o then parts[#parts + 1] = o.stats; items[#items + 1] = o.items[1] end
+		local stats = sumStats(parts)
+		-- Scored together: with caps, two items' joint value isn't the sum of their own.
+		return { stats = stats, score = (ns.Engine.ItemScore(ctx, stats)), items = items,
 			against = (m and o) and "main + off hand" or (m and "your main hand" or "your off hand") }
 	elseif rule == "onehand" then
 		if twoHandEquipped then return one(MH, "your two-hander") end
@@ -168,28 +183,6 @@ local function baselineFor(rule, slots, weights)
 		return one(OH, "your off hand")
 	end
 	return one(slots[1], "equipped")
-end
-
----------------------------------------------------------------------------
--- Why line (until 0.2.0: the stat whose weighted change is largest)
----------------------------------------------------------------------------
-local function biggestDelta(newStats, oldStats, weights)
-	local best, bestValue, bestDelta
-	local seen = {}
-	local function consider(stat)
-		if seen[stat] then return end
-		seen[stat] = true
-		local delta = (newStats[stat] or 0) - ((oldStats and oldStats[stat]) or 0)
-		if delta == 0 then return end
-		local value = math.abs(delta * (weights[stat] or 0))
-		if value > 0 and (not bestValue or value > bestValue) then
-			best, bestValue, bestDelta = stat, value, delta
-		end
-	end
-	for stat in pairs(newStats) do consider(stat) end
-	if oldStats then for stat in pairs(oldStats) do consider(stat) end end
-	if not best then return nil end
-	return { stat = best, delta = bestDelta }
 end
 
 ---------------------------------------------------------------------------
@@ -246,27 +239,28 @@ end
 -- Evaluate
 ---------------------------------------------------------------------------
 local function compute(info, preset, tooltip, blizzardLines)
-	local weights = preset.weights
 	local blocked = ns.Usability.Check(info, tooltip, blizzardLines)
 	if blocked then
 		blocked.preset = preset
 		return blocked
 	end
 
+	local ctx = ns.Engine.Context(preset)
 	local rule = SLOT_RULES[info.equipLoc]
-	local newScore = Score.Of(info.stats, weights)
-	local base, pending = baselineFor(rule.rule, rule, weights)
+	local base, pending = baselineFor(rule.rule, rule, ctx)
 	if pending then return { kind = "loading", preset = preset } end
-	local total = Score.TotalEquipped(weights)
+	local total = Score.TotalEquipped(ctx)
 	if not total then return { kind = "loading", preset = preset } end
 
-	local result = { preset = preset, newScore = newScore, total = total, items = base and base.items or {} }
+	local cmp = ns.Engine.Compare(ctx, base and base.stats, info.stats)
+	local newScore = cmp.newScore
+	local result = { preset = preset, newScore = newScore, total = total, items = base and base.items or {}, cmp = cmp, ctx = ctx }
 	result.against = base and (base.against or "equipped") or "empty slot"
-	result.oldScore = base and base.score or nil
-	result.why = biggestDelta(info.stats, base and base.stats, weights)
+	result.oldScore = base and cmp.oldScore or nil
+	result.why = cmp.why
 
-	if base and base.score > 0 then
-		result.kind, result.pct = "pct", (newScore - base.score) / base.score * 100
+	if base and cmp.oldScore > 0 then
+		result.kind, result.pct = "pct", (newScore - cmp.oldScore) / cmp.oldScore * 100
 	elseif total > 0 then
 		result.kind, result.pct = base and "unweighted" or "empty", newScore / total * 100
 	else
@@ -293,7 +287,7 @@ function Score.Evaluate(link, tooltip, blizzardLines)
 	if not info or not SLOT_RULES[info.equipLoc] then return nil end
 
 	-- Usability depends on the tooltip's red lines, so only cache tooltip-backed results.
-	local key = preset.id .. "|" .. currentGearHash()
+	local key = preset.id .. "|" .. currentGearHash() .. "|" .. ns.Player.Get().hash
 	local hit = tooltip and cache[link]
 	if hit and hit.key == key then return hit.result end
 
@@ -334,22 +328,18 @@ function Score.Format(result)
 	if kind == "empty" then
 		label = " (empty slot)"
 	elseif kind == "unweighted" then
-		label = " (equipped has no weighted stats)"
+		label = " (equipped adds nothing now)"
 	end
 	local main = ("%s%s%+.1f%%%s|r %s"):format(p, color, pct, label, tag)
 
 	local why
 	if result.why then
-		local d = result.why.delta
-		local amount = ns.FormatNumber(math.floor(math.abs(d) * 10 + 0.5) / 10)
-		local statLabel = ns.StatKeys.Label(result.why.stat)
+		why = result.why.text
 		if kind == "empty" then
-			why = ("%s%s %s · empty slot"):format(d >= 0 and "+" or "-", amount, statLabel)
-		else
-			why = ("%s%s %s vs %s"):format(d >= 0 and "+" or "-", amount, statLabel, result.against)
+			why = why .. " · empty slot"
+		elseif result.against and result.against ~= "equipped" then
+			why = why .. " · vs " .. result.against
 		end
-		local situational = ns.StatKeys.SITUATIONAL[result.why.stat]
-		if situational then why = why .. (" (vs %s only)"):format(situational) end
 	elseif kind ~= "empty" then
 		why = "No change in stats this preset values"
 	end
