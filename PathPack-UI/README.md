@@ -4,33 +4,53 @@ PathPack - UI is the source of truth for your UI setup on WoW Forever. It saves 
 addon's settings, plus Blizzard's Edit Mode layouts, CVars, keybinds and which addons are enabled) as
 a named profile stored account-wide. You can then swap any character to any profile with a reload,
 with an automatic backup and one-click undo. It's part of the PathPack family and needs the
-**PathPack** core addon. Version 0.1.0 is a skeleton: it adds the UI Profiles page, the slash
-commands, the saved-data layout and the registration API. Saving and applying profiles come in the
-next versions.
+**PathPack** core addon. Version 0.2.0 saves profiles: it captures every ticked addon's
+SavedVariables into a named profile. Applying a profile comes in 0.3.0.
 
 ## Using it
 
 - `/ppui` opens **Interface → UI Profiles** in the PathPack settings window. `/pathpack` (or `/pp`)
   opens the same window.
-- `/ppui status` prints the version, schema versions, registered addons and profile count.
+- Type a name under **Save current UI** and press Save (or `/ppui save <name>`). Every ticked addon in
+  **Addons to capture** is copied into the profile over a few frames; a progress line shows how far it
+  is. Saving is blocked in combat. Per-character settings are taken from the character you're on.
+- Untick addons you don't want in profiles; the choice is remembered. WeakAuras starts unticked
+  because its data can be very large. **+ Add global** captures any other SavedVariables table by name.
+- Each profile card has Rename, Re-capture (overwrite with the current UI), Delete and Details (each
+  addon and global with its size). Profiles over 5 MB get a warning.
+- `/ppui status` prints the version, schema versions, where SavedVariables names came from (runtime
+  .toc metadata or the fallback sources), detected addons, profiles and total stored size.
+
+## How addons are detected
+
+1. The .toc `SavedVariables` / `SavedVariablesPerCharacter` fields, read at runtime with
+   `C_AddOns.GetAddOnMetadata` if the client returns them (checked on PathPack - UI's own .toc).
+2. `PathPackUI:Register` calls.
+3. `Data/KnownAddons.lua`, a shipped list of addons and their SavedVariables.
+4. AceDB-3.0's registry: every AceDB database is matched to its global name.
+5. Globals added with **+ Add global**.
+
+Only loaded addons whose globals exist and are tables are captured.
 
 ## For PathPack addons: `PathPackUI:Register`
 
 ```lua
 -- In the addon's .toc: ## OptionalDeps: PathPack-UI
 if PathPackUI and PathPackUI.Register then
-    PathPackUI:Register("PathPack", { "PathPackDB", "PathPackCharDB" })
+    PathPackUI:Register("PathPack", "PathPackDB", "PathPackCharDB")
 end
 ```
 
-`addonName` is the addon's folder name. `svNames` is one SavedVariables name or a list of them.
-Invalid input raises an error at the caller's line. In 0.1.0 registrations are kept in memory only.
+`PathPackUI:Register(addonName, svNames [, perCharSVNames])`. `addonName` is the addon's folder
+name. `svNames` is one account-wide SavedVariables name or a list of them; `perCharSVNames` is the
+same for per-character ones. Invalid input raises an error at the caller's line. Registrations are
+remembered between sessions.
 
 ## Saved variables
 
 | Variable | Scope | Holds |
 | --- | --- | --- |
-| `PathPackUI_DB` | account-wide | `schemaVersion`, `profiles`, `backups`, `cvarOwners`, `characterAssignments`, `registeredAddons`, `pendingApply` (all empty in 0.1.0; layout documented in `Core/DB.lua`) |
+| `PathPackUI_DB` | account-wide | `schemaVersion` (2), `profiles`, `snapshot` (Save settings), `registeredAddons`, and `backups`, `cvarOwners`, `characterAssignments`, `pendingApply` for later versions. Layout documented in `Core/DB.lua` |
 | `PathPackUI_CharDB` | per character | `schemaVersion` |
 
 ## Load order
@@ -56,12 +76,12 @@ New-Item -ItemType Junction -Path "C:\Program Files (x86)\World of Warcraft\_for
 | Version | Scope |
 | --- | --- |
 | 0.1.0 | Skeleton: TOC, SavedVariables and schema, data model stubs, `Register` API, UI Profiles page, `/ppui` |
-| 0.2.0 | Snapshot engine: deep-copy registered and tracked addons' SavedVariables into a named profile |
-| 0.3.0 | Apply engine (AceDB profiles + staged full-table replace on load), backups, undo last swap, combat guard |
-| 0.4.0 | Blizzard side: Edit Mode layouts, CVars, keybinds, addon enable list |
-| 0.5.0 | CVar conflict picker: see which addons set the same CVar and pick an owner |
-| 0.6.0 | Load screen, screenshot previews, `Tools/` preview-sync script |
-| 0.7.0 | Multi-character assignment |
-| 0.8.0 | Export/import strings (LibSerialize + LibDeflate) |
-| 0.9.0 | Polish and release prep |
-| 1.0.0 | Release, with the author's own UI as the first built-in profile |
+| 0.2.0 | Snapshot engine: addon discovery, coroutine deep copy into named profiles, profile list (rename, re-capture, delete, details) |
+| 0.3.0 | Apply engine: AceDB route (a "PathPack: <Name>" profile + `profileKeys`), non-AceDB route (full table replace on the addon's `ADDON_LOADED` via the early loader `!PathPackUI-Loader`), staged then ReloadUI, never in combat, automatic backup + "Undo last swap", diff view |
+| 0.4.0 | Inspect mode: a keybind toggles it; hover highlights UI elements, click opens an info window (owning addon, frame name, Settings / Move via adapters for ElvUI, Bartender4, Plater, Details and Blizzard Edit Mode, with a generic fallback) |
+| 0.5.0 | Blizzard side: Edit Mode layouts, CVars, keybinds, addon enable/disable list per profile |
+| 0.6.0 | CVar conflict picker: see which addons set the same CVar, pick an owner, owner's value re-asserted after load |
+| 0.7.0 | Load screen: profile previews (screenshots, `Tools/` preview-sync script) and a "what loaded with what" report |
+| 0.8.0 | Multi-character assignment |
+| 0.9.0 | Export/import strings (LibSerialize + LibDeflate), polish, release prep |
+| 1.0.0 | Release |

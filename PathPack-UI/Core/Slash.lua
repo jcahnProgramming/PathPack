@@ -1,7 +1,8 @@
 -- PathPack - UI: slash commands.
---   /ppui            open the UI Profiles page of the PathPack settings window
---   /ppui status     version, schema versions, registered addons, profiles
---   /ppui help       list commands
+--   /ppui              open the UI Profiles page of the PathPack settings window
+--   /ppui save <name>  save the current UI as a new profile (same as the page's Save button)
+--   /ppui status       version, schemas, discovery, registered addons, profiles and stored size
+--   /ppui help         list commands
 local _, ns = ...
 if not ns.ok then return end
 
@@ -20,29 +21,66 @@ local function printStatus()
 	else
 		line("Schema: SavedVariables not loaded yet")
 	end
+
+	local discovery = ns.Discovery.Get()
+	local mode, detail = ns.Discovery.GetMetadataMode()
+	line(("SavedVariables source: %s (%s)"):format(
+		mode == "runtime" and "runtime .toc metadata" or (mode == "fallback" and "fallback: registry, known-addons table, AceDB, added globals" or "not probed yet"),
+		tostring(detail or "-")))
+	if discovery then
+		local chosen = #ns.Discovery.GetChosen()
+		line(("Detected addons: %d (%d ticked for saving)%s"):format(#discovery.list, chosen,
+			discovery.aceDBAvailable and "" or "; AceDB-3.0 not loaded"))
+	else
+		line("Detected addons: not yet (waiting for login)")
+	end
+
 	local count = PathPackUI:GetRegisteredCount()
 	if count > 0 then
 		line(("Registered addons: %d (%s)"):format(count, table.concat(ns.registrationOrder, ", ")))
 	else
 		line("Registered addons: 0")
 	end
-	line(("Profiles: %d"):format(ns:CountProfiles()))
+	line(("Profiles: %d, stored size about %s"):format(ns:CountProfiles(), ns.Profiles.FormatBytes(ns.Profiles.TotalBytes())))
+	if ns.Profiles.IsBusy() then
+		local state = ns.Capture.GetState()
+		line(("Capture running: %d of %d tables%s"):format(state and state.index or 0, state and state.count or 0,
+			(state and state.paused) and " (paused for combat)" or ""))
+	end
 	line("Settings page: " .. (ns.pageRegistered and "Interface > UI Profiles"
 		or "|cffff4040not available|r (this PathPack has no RegisterSettingsPage; update PathPack)"))
 end
 
+local function save(name)
+	local ok, err = ns.Profiles.Save(name)
+	if ok then
+		ns.Print(("Capturing \"%s\"... (%d addons)"):format(strtrim(name), #ns.Discovery.GetChosen()))
+	else
+		ns.Print(err)
+	end
+end
+
 local function handleSlash(msg)
-	local cmd = strtrim(msg or ""):lower()
+	local raw = strtrim(msg or "")
+	local cmd, rest = raw:match("^(%S*)%s*(.-)$")
+	cmd = (cmd or ""):lower()
 	if cmd == "" or cmd == "show" or cmd == "open" then
 		if not ns.OpenPage() then
-			ns.Print("The UI Profiles page needs a newer PathPack (with RegisterSettingsPage). /ppui status still works.")
+			ns.Print("The UI Profiles page needs a newer PathPack (with RegisterSettingsPage). /ppui status and /ppui save still work.")
 		end
 	elseif cmd == "status" then
 		printStatus()
+	elseif cmd == "save" then
+		if rest == "" then
+			ns.Print("Usage: /ppui save <profile name>")
+		else
+			save(rest)
+		end
 	else
 		ns.Print("v" .. tostring(PathPackUI.VERSION) .. " commands:")
 		line("/ppui - open the UI Profiles page in the PathPack settings")
-		line("/ppui status - version, schema versions, registered addons")
+		line("/ppui save <name> - save the current UI as a new profile (ticked addons)")
+		line("/ppui status - version, schemas, detected addons, profiles and stored size")
 	end
 end
 

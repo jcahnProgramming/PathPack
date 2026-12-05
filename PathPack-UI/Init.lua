@@ -4,7 +4,7 @@
 --
 -- Public API (global `PathPackUI`, for PathPack and the other PathPack addons):
 --   PathPackUI.VERSION                       this addon's version from the .toc
---   PathPackUI:Register(addonName, svNames)  Core/Registry.lua
+--   PathPackUI:Register(addonName, svNames [, perCharSVNames])  Core/Registry.lua
 --
 -- Load order (note for the 0.3.0 apply engine): `## RequiredDeps: PathPack` makes this addon load
 -- right after PathPack, and the client loads the rest roughly alphabetically. So every addon that

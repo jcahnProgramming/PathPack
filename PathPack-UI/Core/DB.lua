@@ -1,36 +1,52 @@
 -- PathPack - UI: saved state, schema versions and migrations.
 --
 -- PathPackUI_DB (account-wide). Everything profile-related is account-wide, so any character can
--- use any profile. Only the data model is defined in 0.1.0; every table ships empty.
+-- use any profile.
 --   {
---     schemaVersion = 1,
+--     schemaVersion = 2,
 --
---     -- profiles: [profileId] = profile. profileId is a stable lowercase slug (also the preview
---     -- file name, Previews/<profileId>.tga). Filled by the snapshot engine (0.2.0):
---     --   { name, createdAt, updatedAt,
---     --     addons     = { [addonName] = { version, strategy = "acedb" | "replace",
---     --                                    sv = { [svName] = deep copy of the SV table } } },
---     --     blizzard   = { editMode = { ... }, cvars = { [name] = value }, bindings = { ... } },  -- 0.4.0
---     --     addonList  = { [addonName] = true | false },   -- enabled / disabled (0.4.0)
---     --     weakAuras  = false,                            -- WeakAuras data is opt-in (size)
---     --     screenshotAt = time() of the preview capture, or nil (0.6.0) }
+--     -- profiles: [profileId] = profile. profileId is a stable lowercase slug made from the name
+--     -- when the profile is first saved (also the preview file name, Previews/<profileId>.tga); a
+--     -- rename keeps it. Written by the snapshot engine (0.2.0, Core/Profiles.lua):
+--     --   { id, name, createdAt, updatedAt,              -- time() values
+--     --     source = { character, realm, class, className, spec },   -- who captured it
+--     --     addons = { [addonName] = {
+--     --         version,                                  -- the addon's .toc Version, or nil
+--     --         isAceDB,                                  -- any of its globals is an AceDB-3.0 db
+--     --         aceDB = { [svName] = true },              -- which ones (the 0.3.0 AceDB route)
+--     --         sv      = { [svName] = deep copy },       -- account-wide SavedVariables
+--     --         perChar = { ["Name-Realm"] = { [svName] = deep copy } },  -- per-character SVs,
+--     --                                                   -- only for the capturing character
+--     --         bytes,                                    -- approximate serialized size
+--     --         svBytes = { [svName] = bytes }, perCharBytes = { ["Name-Realm"] = { [svName] = bytes } },
+--     --         skipped = number of values left out (functions, userdata, frames, cycles) } },
+--     --     totalBytes,
+--     --     previewCapturedAt = nil,                     -- reserved for 0.7.0 previews
+--     --     blizzard  = { ... }, addonList = { ... },     -- 0.5.0
+--     --   }
 --     profiles = {},
+--
+--     -- snapshot: Save settings remembered between saves (0.2.0).
+--     --   { choices = { [addonName] = true | false },  -- checklist; missing = default (on, except
+--     --                                                -- addons marked defaultOff like WeakAuras)
+--     --     extraGlobals = { [globalName] = true },     -- added with "+ Add global"
+--     --     checklistCollapsed = true | nil }
+--     snapshot = {},
 --
 --     -- backups: array, newest last. An automatic snapshot taken before every apply, so the
 --     -- last swap can be undone (0.3.0): { takenAt, character, reason, profile = <profile> }
 --     backups = {},
 --
 --     -- cvarOwners: [cvarName] = addonName (or "Blizzard"). The player's chosen owner for a CVar
---     -- that more than one addon sets; PathPack - UI re-asserts the owner's value after load (0.5.0).
+--     -- that more than one addon sets; PathPack - UI re-asserts the owner's value after load (0.6.0).
 --     cvarOwners = {},
 --
 --     -- characterAssignments: ["Name-Realm"] = profileId. Which profile each character uses
---     -- (0.7.0).
+--     -- (0.8.0).
 --     characterAssignments = {},
 --
---     -- registeredAddons: [addonName] = { svNames = { ... }, lastSeenVersion }. Registrations
---     -- persisted between sessions (0.2.0). In 0.1.0 registrations live only in memory
---     -- (ns.registrations, Core/Registry.lua) and this table stays empty.
+--     -- registeredAddons: [addonName] = { svNames = { ... }, perCharSVNames = { ... } | nil,
+--     -- lastSeenVersion }. PathPackUI:Register calls, kept between sessions (0.2.0).
 --     registeredAddons = {},
 --
 --     -- pendingApply: a staged swap waiting for the next load (0.3.0). Empty = nothing staged.
@@ -42,9 +58,7 @@
 -- PathPackUI_CharDB (per character):
 --   {
 --     schemaVersion = 1,
---     -- Later: this character's own captures of its per-character SVs (other characters' are
---     -- unreachable in-game, so they're captured as each character logs in), and the last
---     -- profile applied here.
+--     -- Later: the last profile applied here.
 --   }
 --
 -- Migrations: MIGRATIONS[n](db) upgrades a table from schema n - 1 to n. On load, every step from
@@ -54,18 +68,65 @@
 local _, ns = ...
 if not ns.ok then return end
 
-local SCHEMA_VERSION = 1
+local SCHEMA_VERSION = 2
 local CHAR_SCHEMA_VERSION = 1
 
 ns.SCHEMA_VERSION = SCHEMA_VERSION
 ns.CHAR_SCHEMA_VERSION = CHAR_SCHEMA_VERSION
 ns.dbLoaded = false
 
-local DATA_TABLES = { "profiles", "backups", "cvarOwners", "characterAssignments", "registeredAddons", "pendingApply" }
+local DATA_TABLES = { "profiles", "snapshot", "backups", "cvarOwners", "characterAssignments", "registeredAddons", "pendingApply" }
 
--- Account-wide migrations: [toVersion] = function(db). None yet; 1 is the first schema.
+local function isTable(v) return type(v) == "table" end
+
+-- Account-wide migrations: [toVersion] = function(db).
 local MIGRATIONS = {
-	-- [2] = function(db) end,
+	-- 2 (0.2.0): the snapshot engine's profile shape. 0.1.0 never wrote a profile, but its
+	-- documented draft used `strategy = "acedb" | "replace"` per addon and `screenshotAt`, so any
+	-- hand-made or test profile in that shape is converted; anything that isn't a table is dropped.
+	-- Adds `snapshot` (Save settings) and gives every registration a svNames list.
+	[2] = function(db)
+		if not isTable(db.snapshot) then db.snapshot = {} end
+		if not isTable(db.snapshot.choices) then db.snapshot.choices = {} end
+		if not isTable(db.snapshot.extraGlobals) then db.snapshot.extraGlobals = {} end
+
+		for id, profile in pairs(db.profiles) do
+			if not isTable(profile) then
+				db.profiles[id] = nil
+			else
+				profile.id = profile.id or id
+				profile.name = type(profile.name) == "string" and profile.name or tostring(id)
+				profile.createdAt = tonumber(profile.createdAt) or 0
+				profile.updatedAt = tonumber(profile.updatedAt) or profile.createdAt
+				if profile.previewCapturedAt == nil then profile.previewCapturedAt = profile.screenshotAt end
+				profile.screenshotAt = nil
+				if not isTable(profile.source) then profile.source = {} end
+				if not isTable(profile.addons) then profile.addons = {} end
+				local total = 0
+				for addonName, entry in pairs(profile.addons) do
+					if not isTable(entry) then
+						profile.addons[addonName] = nil
+					else
+						if entry.isAceDB == nil then entry.isAceDB = entry.strategy == "acedb" end
+						entry.strategy = nil
+						if not isTable(entry.sv) then entry.sv = {} end
+						if not isTable(entry.perChar) then entry.perChar = {} end
+						entry.bytes = tonumber(entry.bytes) or 0
+						total = total + entry.bytes
+					end
+				end
+				profile.totalBytes = tonumber(profile.totalBytes) or total
+			end
+		end
+
+		for name, r in pairs(db.registeredAddons) do
+			if not isTable(r) then
+				db.registeredAddons[name] = nil
+			elseif not isTable(r.svNames) then
+				r.svNames = {}
+			end
+		end
+	end,
 }
 
 -- Per-character migrations: [toVersion] = function(charDB). None yet.
@@ -104,6 +165,9 @@ local function ensureAccountDB()
 	for _, key in ipairs(DATA_TABLES) do
 		if type(PathPackUI_DB[key]) ~= "table" then PathPackUI_DB[key] = {} end
 	end
+	local snapshot = PathPackUI_DB.snapshot
+	if type(snapshot.choices) ~= "table" then snapshot.choices = {} end
+	if type(snapshot.extraGlobals) ~= "table" then snapshot.extraGlobals = {} end
 	return PathPackUI_DB
 end
 
@@ -131,7 +195,7 @@ function ns:GetCharDB()
 	return ensureCharDB()
 end
 
--- Number of saved profiles (0 in 0.1.0).
+-- Number of saved profiles.
 function ns:CountProfiles()
 	local db = ns:GetDB()
 	local n = 0
