@@ -5,9 +5,14 @@
 -- its role. Classes with their own file (Data/Weights/Priest.lua, ...) replace these entirely;
 -- the remaining classes get researched presets in 0.5.0-0.8.0.
 --
--- Units: values are "score per point of the stat as GetItemStats reports it". Hit, crit and
--- haste assume Forever reports them as whole percent (1 = 1%), as Classic does; /ppgear dumpitem
--- shows the raw values to check. Spell power and attack power are the anchors (1.0 / 0.5).
+-- Units: values are "score per point of the stat as GetItemStats reports it". Hit, crit, haste,
+-- expertise, dodge, parry, block and defense are RATING POINTS on Forever items (0.1.2; see
+-- Data/StatKeys.lua), so their weights are per rating point and conservative: one rating point
+-- is worth at most one point of the role's main stat (spell damage / healing / strength /
+-- stamina) until the 0.2.0 stat engine converts rating to %. Spell power and strength are the
+-- anchors (1.0); attack power is 0.5.
+-- Weapon DPS (`dps`) is weighted for physical roles only (7 per DPS point, about 14 attack power
+-- x 0.5); casters and feral druids leave it at 0.
 local _, ns = ...
 local Presets = ns.Presets
 local merge = Presets.Merge
@@ -16,19 +21,20 @@ local merge = Presets.Merge
 local ROLE = {
 	healer = {
 		spellHealing = 1.0, spellPower = 1.0, intellect = 0.55, spirit = 0.45, mp5 = 1.6,
-		crit = 7.0, haste = 7.0, stamina = 0.1, mana = 0.03,
+		crit = 0.6, haste = 0.7, stamina = 0.1, mana = 0.03,
 	},
 	caster = {
+		-- School damage (spellDamageFire, ...) is added per class below: only the schools it casts.
 		spellDamage = 1.0, spellPower = 1.0, intellect = 0.4, spirit = 0.15, mp5 = 0.8,
-		hit = 12.0, crit = 9.0, haste = 8.0, stamina = 0.1, spellPenetration = 0.3, mana = 0.02,
+		hit = 0.8, crit = 0.7, haste = 0.7, stamina = 0.1, spellPenetration = 0.3, mana = 0.02,
 	},
 	physical = {
 		strength = 1.0, agility = 1.0, attackPower = 0.5, stamina = 0.2,
-		hit = 14.0, crit = 13.0, haste = 9.0, expertise = 10.0, armorPenetration = 0.2, dps = 7.0,
+		hit = 0.9, crit = 0.8, haste = 0.6, expertise = 0.8, armorPenetration = 0.2, dps = 7.0,
 	},
 	tank = {
-		stamina = 1.0, armor = 0.06, defense = 1.5, dodge = 12.0, parry = 11.0, block = 7.0, blockValue = 0.4,
-		strength = 0.6, agility = 0.6, hit = 6.0, expertise = 6.0, attackPower = 0.1, health = 0.08, dps = 2.0,
+		stamina = 1.0, armor = 0.06, defense = 0.8, dodge = 0.8, parry = 0.7, block = 0.5, blockValue = 0.4,
+		strength = 0.6, agility = 0.6, hit = 0.3, expertise = 0.3, attackPower = 0.1, health = 0.08, dps = 2.0,
 	},
 }
 ns.ROLE_WEIGHTS = ROLE
@@ -52,11 +58,13 @@ local CLASSES = {
 	PALADIN = { spec("Holy", "healer"), spec("Protection", "tank"), spec("Retribution", "physical") },
 	HUNTER  = { spec("All specs", "physical", { rangedAttackPower = 0.5, attackPower = 0.1, strength = 0.1, expertise = 0, dps = 9.0 }) },
 	ROGUE   = { spec("All specs", "physical") },
-	SHAMAN  = { spec("Elemental", "caster"), spec("Enhancement", "physical", { intellect = 0.2 }), spec("Restoration", "healer") },
-	MAGE    = { spec("All specs", "caster") },
-	WARLOCK = { spec("All specs", "caster", { stamina = 0.2 }) },
+	SHAMAN  = { spec("Elemental", "caster", { spellDamageNature = 1.0, spellDamageFire = 0.5, spellDamageFrost = 0.3 }),
+		spec("Enhancement", "physical", { intellect = 0.2 }), spec("Restoration", "healer") },
+	-- "All specs" can't know the mage's school: each counts half until spec detection (0.4.0).
+	MAGE    = { spec("All specs", "caster", { spellDamageFire = 0.5, spellDamageFrost = 0.5, spellDamageArcane = 0.5 }) },
+	WARLOCK = { spec("All specs", "caster", { stamina = 0.2, spellDamageShadow = 1.0, spellDamageFire = 0.5 }) },
 	DRUID   = {
-		spec("Balance", "caster"),
+		spec("Balance", "caster", { spellDamageNature = 1.0, spellDamageArcane = 1.0 }),
 		spec("Feral – Cat", "physical", { feralAttackPower = 0.5, dps = 0 }),
 		spec("Feral – Bear", "tank", { feralAttackPower = 0.1, dps = 0 }),
 		spec("Restoration", "healer"),

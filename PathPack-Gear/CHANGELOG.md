@@ -3,6 +3,31 @@
 All notable changes to PathPack - Gear are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.1.2]
+
+Stat mapping fixes from `/ppgear dumpequipped` in-game: all equipped slots read "ready" with a total gear score of 477.8 under Holy · Raid – General heals, but the dump showed wrong units, double counting and unmapped keys.
+
+### Fixed
+- **Rating units.** Hit, crit, haste and expertise on items are rating points, not percent. For example, Jewel of the Guard Captain, a leveling trinket, has `ITEM_MOD_CRIT_RATING_SHORT = 7`, and at the old 7-per-point weight it outscored nearly every other slot.
+  - Every placeholder weight for these stats is now per rating point and conservative: one rating point is worth at most one point of the spec's main stat.
+  - Priest examples: crit 0.25–0.6, haste 0.45–0.65, hit 0.6–0.9.
+  - The generic tank's dodge, parry, block and defense got the same treatment, on the same assumption.
+  - The real rating → % conversion arrives with the 0.2.0 stat engine. The assumption is noted in `Data/StatKeys.lua`.
+- **Healing counted twice for DPS.** The API already lists 1/3 of an item's healing as `ITEM_MOD_SPELL_DAMAGE_DONE_SHORT` (Robes of Arugal 18/6, Hand of Righteousness 94/31, Hide of the Wild 42/14). Shadow's three presets now weight `spellHealing` at 0 and let `spellDamage` carry it. The healer presets are unchanged.
+- **Resistances and armor counted twice.** Items report each resistance under two keys, `ITEM_MOD_<SCHOOL>_RESISTANCE_SHORT` and `RESISTANCEn_NAME`, with the same value (8 Shadow Resistance was mapped as 16). Armor and the six schools now count once, taking the larger value. Any other stat reached by two different keys on one item is still summed, and logged once, so a new alias shows up in the debug log.
+- **Shirt stuck on "loading".** A loaded item that `GetItemStats` returns nothing for now becomes "ready, no stats" after half a second. It doesn't wait for `Item:ContinueOnItemLoad` any more: that waits for a load event that never comes for items the client already has. "No stats" results aren't cached, so stats that arrive late are still picked up.
+
+### Added
+- New keys in `Data/StatKeys.lua`:
+  - `ITEM_MOD_<SCHOOL>_DAMAGE_DONE_SHORT` for Holy, Fire, Nature, Frost, Shadow and Arcane, mapped to `spellDamageHoly` ... `spellDamageArcane`.
+    - Shadow presets weight Shadow damage like spell damage. Healing presets leave every school at 0. Holy damage (Smite, Holy Fire) waits for Holy/Discipline DPS presets in 0.3.0.
+    - The generic caster presets weight their class's schools: Warlock Shadow (Fire half), Elemental Nature (Fire half, Frost 0.3), Balance Nature and Arcane, Mage Fire/Frost/Arcane at half each until spec detection.
+  - `ITEM_MOD_SPELL_DAMAGE_VS_<TYPE>_SHORT` for Humanoid, Undead, Demon, Beast, Dragonkin, Elemental, Giant and Mechanical, mapped to `spellDamageVs<Type>`.
+    - These are situational: weighted at 0.25 of spell damage in DPS – Solo only, 0 elsewhere.
+    - When one decides the why line, it ends with "(vs humanoids only)".
+  - `ITEM_MOD_SPELL_RESISTANCE_ALL_SCHOOLS_SHORT` maps to `allResist`. It counts as each school (weight 0 in every current preset).
+- Weapon DPS (`ITEM_MOD_DAMAGE_PER_SECOND_SHORT`) stays unweighted for casters. Physical presets weight it: 7 per DPS point (hunter 9, tank 2, feral 0).
+
 ## [0.1.1]
 
 Fixes from the first in-game test of 0.1.0: bag items only ever showed green or gray, never a red downgrade, and some showed "+N score" instead of a %.

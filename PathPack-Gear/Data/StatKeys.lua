@@ -19,15 +19,26 @@
 --     maps to `hit` / `crit`. Weapon skill is replaced by Expertise on Forever; any
 --     WEAPON_SKILL key still maps to its own `weaponSkill` stat so it shows up, unweighted.
 --   - Healing and spell damage stay separate (`spellHealing`, `spellDamage`); a generic
---     ITEM_MOD_SPELL_POWER maps to `spellPower`. Forever's "healing also grants 1/3 as spell
---     damage" is a formula, handled in the presets for now and by the stat engine in 0.2.0.
---   - Values are taken as the API returns them. Units (rating vs %) are verified with
---     /ppgear dumpitem, which logs the raw table next to the tooltip text.
+--     ITEM_MOD_SPELL_POWER maps to `spellPower`.
+--   - Forever's "healing also grants 1/3 as spell damage" is ALREADY in the API: healing items
+--     list ITEM_MOD_SPELL_DAMAGE_DONE_SHORT at ~1/3 of their healing (seen in-game, 0.1.1:
+--     Robes of Arugal 18 healing / 6 damage, Hand of Righteousness 94/31, Hide of the Wild
+--     42/14). So DPS presets weight spellDamage only and must not also weight spellHealing.
+--   - School damage (ITEM_MOD_<SCHOOL>_DAMAGE_DONE_SHORT) is its own stat (spellDamageShadow,
+--     ...); it is not folded into ITEM_MOD_SPELL_DAMAGE_DONE (Circle of Hope: +21 holy only).
+--   - Damage against one creature type (ITEM_MOD_SPELL_DAMAGE_VS_<TYPE>_SHORT) is a situational
+--     stat, spellDamageVs<Type>; the why line marks it "(vs humanoids only)" (SITUATIONAL below).
+--   - UNITS: hit, crit, haste and expertise (and dodge, parry, block, defense) come from items
+--     as RATING POINTS, not percent (in-game 0.1.1: Jewel of the Guard Captain, a leveling
+--     trinket, has ITEM_MOD_CRIT_RATING_SHORT = 7). Placeholder weights are per rating point
+--     and conservative (one point worth at most one point of the spec's main stat) until the
+--     0.2.0 stat engine converts rating to % for the player's level.
+--   - Duplicate keys: items report armor and each resistance twice (RESISTANCEn_NAME and
+--     ITEM_MOD_<SCHOOL>_RESISTANCE_SHORT, same value). For those stats (COUNT_ONCE below) the
+--     keys are aliases and count once. ITEM_MOD_SPELL_RESISTANCE_ALL_SCHOOLS_SHORT maps to
+--     allResist and also counts as each school. Any other stat reached by two different keys on
+--     one item is summed and logged once, so a new alias shows up in the debug log.
 --   - Keys not listed here are kept as `raw:<KEY>` (never dropped) and logged once per session.
---
--- Known caveat to verify in 0.2.0 (from RXPGuides' notes on Classic clients): the API's spell
--- damage value can be 1 lower than the tooltip, and school-specific damage ("Increases damage
--- done by Shadow spells...") may be folded into ITEM_MOD_SPELL_DAMAGE_DONE.
 local _, ns = ...
 
 local StatKeys = {}
@@ -91,6 +102,15 @@ local MOD = {
 
 	DAMAGE_PER_SECOND = "dps",
 
+	HOLY_DAMAGE_DONE = "spellDamageHoly",
+	FIRE_DAMAGE_DONE = "spellDamageFire",
+	NATURE_DAMAGE_DONE = "spellDamageNature",
+	FROST_DAMAGE_DONE = "spellDamageFrost",
+	SHADOW_DAMAGE_DONE = "spellDamageShadow",
+	ARCANE_DAMAGE_DONE = "spellDamageArcane",
+
+	SPELL_RESISTANCE_ALL_SCHOOLS = "allResist",
+
 	FIRE_RESISTANCE = "fireResist",
 	FROST_RESISTANCE = "frostResist",
 	NATURE_RESISTANCE = "natureResist",
@@ -109,6 +129,20 @@ local MAP = {
 	RESISTANCE5_NAME = "shadowResist",
 	RESISTANCE6_NAME = "arcaneResist",
 }
+-- Spell damage against one creature type: SPELL_DAMAGE_VS_HUMANOID -> spellDamageVsHumanoid.
+local CREATURE_TYPES = {
+	HUMANOID = "humanoids", UNDEAD = "undead", DEMON = "demons", BEAST = "beasts",
+	DRAGONKIN = "dragonkin", ELEMENTAL = "elementals", GIANT = "giants", MECHANICAL = "mechanicals",
+}
+local SITUATIONAL = {} -- [stat] = "humanoids": the why line says "(vs humanoids only)"
+for token, plural in pairs(CREATURE_TYPES) do
+	local stat = "spellDamageVs" .. token:sub(1, 1) .. token:sub(2):lower()
+	MOD["SPELL_DAMAGE_VS_" .. token] = stat
+	SITUATIONAL[stat] = plural
+end
+StatKeys.SITUATIONAL = SITUATIONAL
+StatKeys.CREATURE_TYPES = CREATURE_TYPES
+
 for base, stat in pairs(MOD) do
 	MAP["ITEM_MOD_" .. base] = stat
 	MAP["ITEM_MOD_" .. base .. "_SHORT"] = stat
@@ -138,7 +172,17 @@ StatKeys.LABELS = {
 	dps = "Weapon DPS",
 	fireResist = "Fire Resistance", frostResist = "Frost Resistance", natureResist = "Nature Resistance",
 	shadowResist = "Shadow Resistance", arcaneResist = "Arcane Resistance", holyResist = "Holy Resistance",
+	allResist = "All Resistances",
+	spellDamageHoly = "Holy Damage", spellDamageFire = "Fire Damage", spellDamageNature = "Nature Damage",
+	spellDamageFrost = "Frost Damage", spellDamageShadow = "Shadow Damage", spellDamageArcane = "Arcane Damage",
 }
+for stat in pairs(SITUATIONAL) do StatKeys.LABELS[stat] = "Spell Damage" end
+
+-- Stats whose raw keys are aliases of one value: counted once (the largest), never summed.
+local SCHOOL_RESISTS = { "holyResist", "fireResist", "natureResist", "frostResist", "shadowResist", "arcaneResist" }
+local COUNT_ONCE = { armor = true, allResist = true }
+for _, stat in ipairs(SCHOOL_RESISTS) do COUNT_ONCE[stat] = true end
+StatKeys.COUNT_ONCE = COUNT_ONCE
 
 function StatKeys.Label(stat)
 	return StatKeys.LABELS[stat] or (tostring(stat):gsub("^raw:", ""))
@@ -148,10 +192,10 @@ end
 StatKeys.unknownSeen = {}
 
 -- StatKeys.Translate(raw, context) -> stats, unknown
---   stats:   { [internal] = summed value }; unknown raw keys appear as stats["raw:<KEY>"]
+--   stats:   { [internal] = value }; unknown raw keys appear as stats["raw:<KEY>"]
 --   unknown: array of raw keys this table didn't know (each also logged once per session)
 function StatKeys.Translate(raw, context)
-	local stats, unknown = {}, {}
+	local stats, unknown, keysFor = {}, {}, {}
 	for key, value in pairs(raw) do
 		if type(value) == "number" and not IGNORED[key] then
 			local stat = MAP[key]
@@ -162,7 +206,27 @@ function StatKeys.Translate(raw, context)
 				ns.LogOnce("unknownStat:" .. tostring(key), ("unknown stat key %s = %s on %s (kept as %s, unweighted). Add it to Data/StatKeys.lua."):format(
 					tostring(key), tostring(value), tostring(context or "an item"), stat))
 			end
-			stats[stat] = (stats[stat] or 0) + value
+			if COUNT_ONCE[stat] then
+				stats[stat] = math.max(stats[stat] or 0, value)
+			else
+				stats[stat] = (stats[stat] or 0) + value
+				keysFor[stat] = keysFor[stat] or {}
+				table.insert(keysFor[stat], key)
+			end
+		end
+	end
+	-- All resistances count as each school (the largest wins, so a reported per-school total
+	-- that already includes it isn't added twice).
+	if stats.allResist then
+		for _, school in ipairs(SCHOOL_RESISTS) do
+			stats[school] = math.max(stats[school] or 0, stats.allResist)
+		end
+	end
+	for stat, keys in pairs(keysFor) do
+		if #keys > 1 then
+			table.sort(keys)
+			ns.LogOnce("multikey:" .. stat .. ":" .. tostring(context), ("%s: %s comes from %d keys (%s), summed. If they're aliases of one value, add %s to COUNT_ONCE in Data/StatKeys.lua."):format(
+				tostring(context or "an item"), stat, #keys, table.concat(keys, ", "), stat))
 		end
 	end
 	return stats, unknown

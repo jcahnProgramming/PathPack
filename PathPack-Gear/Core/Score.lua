@@ -171,7 +171,7 @@ local function baselineFor(rule, slots, weights)
 end
 
 ---------------------------------------------------------------------------
--- Why line (0.1.0: the stat whose weighted change is largest)
+-- Why line (until 0.2.0: the stat whose weighted change is largest)
 ---------------------------------------------------------------------------
 local function biggestDelta(newStats, oldStats, weights)
 	local best, bestValue, bestDelta
@@ -348,6 +348,8 @@ function Score.Format(result)
 		else
 			why = ("%s%s %s vs %s"):format(d >= 0 and "+" or "-", amount, statLabel, result.against)
 		end
+		local situational = ns.StatKeys.SITUATIONAL[result.why.stat]
+		if situational then why = why .. (" (vs %s only)"):format(situational) end
 	elseif kind ~= "empty" then
 		why = "No change in stats this preset values"
 	end

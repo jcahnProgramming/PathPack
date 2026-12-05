@@ -112,6 +112,10 @@ ns.Presets.RegisterClass("PRIEST", {
 })
 ```
 
+Weights are "score per point as the item reports it". Hit, crit, haste and expertise come as
+rating points, so their weights are per rating point. Healing items already list a third of their
+healing as spell damage, so DPS presets don't also weight healing.
+
 Stat names are the internal ones from `Data/StatKeys.lua`. That file maps the raw keys the game
 returns to internal names. A key it doesn't know is kept, unweighted, as `raw:<KEY>` and logged to
 the debug log once per session.
