@@ -23,9 +23,14 @@ local function printStatus()
 		line("Schema: SavedVariables not loaded yet")
 	end
 
-	local key, keySource = ns.Character.Key()
-	line(("Character: %s (per-character key %q, %s)"):format(ns.Character.CurrentDisplay(), key,
-		keySource == "acedb" and "same as AceDB's" or "built like AceDB's; no AceDB database loaded"))
+	local key = ns.Character.Key()
+	local total, shared = 0, 0
+	for _, db in pairs(ns.Character.AceDBDatabases()) do
+		total = total + 1
+		if ns.Character.DescribeAceDB(db).sharedCharKey then shared = shared + 1 end
+	end
+	line(("Character: %s (storage key %q; AceDB databases: %d, %s)"):format(ns.Character.CurrentDisplay(), key, total,
+		shared > 0 and ("|cffe05a5a%d with a shared key|r"):format(shared) or "none with a shared key"))
 
 	local discovery = ns.Discovery.Get()
 	local mode, detail = ns.Discovery.GetMetadataMode()

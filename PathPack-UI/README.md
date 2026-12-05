@@ -28,8 +28,10 @@ SavedVariables into a named profile. Applying a profile comes in 0.3.0.
 
 WoW Forever has rulesets (PvE, PvP, RP, RP-PvP, Hardcore) instead of realms, and characters have
 surnames. Profiles show their source as "Path Vexley · PvE ruleset". Per-character settings are
-stored under the same key AceDB-3.0 uses for `profileKeys` on this client (`"Path Vexley"`; read
-from a live AceDB database), so applying a profile (0.3.0) can point `profileKeys` at it.
+stored under the key AceDB-3.0 MINOR 40 builds (`"Path Vexley"`). AceDB databases created by an
+older embedded AceDB keep an older key (`"Path - "`, the same for every character named Path). So
+each captured AceDB database's own keys are recorded with the profile, and those databases are
+marked SHARED. `/ppui debug` lists every AceDB database with its key.
 
 ## How addons are detected
 
@@ -88,6 +90,7 @@ New-Item -ItemType Junction -Path "C:\Program Files (x86)\World of Warcraft\_for
 | 0.1.0 | Skeleton: TOC, SavedVariables and schema, data model stubs, `Register` API, UI Profiles page, `/ppui` |
 | 0.2.0 | Snapshot engine: addon discovery, coroutine deep copy into named profiles, profile list (rename, re-capture, delete, details) |
 | 0.2.1 | Fixes: version display, rulesets instead of realms, AceDB-matching character key, data addons off by default |
+| 0.2.2 | Fixes: unique storage key, per-database AceDB keys, shared-key databases flagged |
 | 0.3.0 | Apply engine: AceDB route (a "PathPack: <Name>" profile + `profileKeys`), non-AceDB route (full table replace on the addon's `ADDON_LOADED` via the early loader `!PathPackUI-Loader`), staged then ReloadUI, never in combat, automatic backup + "Undo last swap", diff view |
 | 0.4.0 | Inspect mode: a keybind toggles it; hover highlights UI elements, click opens an info window (owning addon, frame name, Settings / Move via adapters for ElvUI, Bartender4, Plater, Details and Blizzard Edit Mode, with a generic fallback) |
 | 0.5.0 | Blizzard side: Edit Mode layouts, CVars, keybinds, addon enable/disable list per profile |

@@ -11,8 +11,9 @@
 -- Saving runs the capture engine (Core/Capture.lua) over several frames; the profile is written
 -- only when every table has been copied, so a cancelled or failed capture changes nothing.
 -- Saving is refused in combat. Per-character SavedVariables are captured for the current
--- character only, under AceDB-3.0's character key on this client ("Path Vexley" on Forever; see
--- Core/Character.lua).
+-- character only, under the storage key Core/Character.lua builds the way AceDB-3.0 MINOR 40 does
+-- ("Path Vexley" on Forever). Each captured AceDB database's own keys are recorded per global in
+-- addons[addon].aceKeys, with sharedCharKey set when one can't tell same-named characters apart.
 local _, ns = ...
 if not ns.ok then return end
 
@@ -150,51 +151,67 @@ function Profiles.SourceDisplay(p)
 end
 
 ---------------------------------------------------------------------------
--- 0.2.0 character keys
+-- Earlier character keys
 ---------------------------------------------------------------------------
--- 0.2.0 stored per-character captures under UnitName .. "-" .. (GetRealmName() or "Unknown"),
--- "Path-Unknown" on Forever, which doesn't match AceDB's key and is the same for every character
--- with that first name. A profile's per-character captures always come from its source character,
--- so they are moved to the AceDB key when the character you're on is that source: same first name,
--- same class, legacy key present. Runs on load and on every login, so each character claims its own
--- profiles as it logs in. Returns the number of profiles changed.
+-- Per-character captures were stored under keys that don't tell same-named characters apart:
+--   0.2.0: "Path-Unknown" (UnitName .. "-" .. (GetRealmName() or "Unknown"))
+--   0.2.1: "Path - "      (a live AceDB database's key, which could be the old AceDB format)
+-- A profile's per-character captures always come from its source character, so they move to this
+-- character's storage key when the character you're on is that source:
+--   - the profile's source.surname is this character's surname (0.2.1 recorded it), or, when there
+--     is none, the same first name and class (the 0.2.0 rule; ambiguous only between same-named
+--     characters of the same class);
+--   - and the profile still has an earlier key (source.charKey missing or one of the keys above).
+-- Runs on load and on every login, so each character claims its own profiles as it logs in.
+-- Returns the number of profiles changed.
 function Profiles.MigrateLegacyCharKeys(db)
 	db = db or ns:GetDB()
 	if not (db and type(db.profiles) == "table") then return 0 end
-	local legacy = ns.Character.LegacyKey()
 	local key = Profiles.CharacterKey()
-	if legacy == key then return 0 end
-	local name = ns.Character.Names()
+	local legacy = ns.Character.LegacyKeys()
+	local legacySet = {}
+	for _, k in ipairs(legacy) do legacySet[k] = true end
+	local name, surname = ns.Character.Names()
 	local classToken, className = classInfo()
 	local changed = 0
 	for _, p in pairs(db.profiles) do
 		local s = type(p.source) == "table" and p.source or {}
-		if s.charKey == nil and s.character == name and (s.class == nil or s.class == classToken) then
+		local isSource
+		if s.surname ~= nil then
+			isSource = s.character == name and s.surname == surname
+		else
+			isSource = s.character == name and (s.class == nil or s.class == classToken)
+		end
+		local hasLegacy = s.charKey == nil or legacySet[s.charKey]
+		if isSource and hasLegacy then
 			local moved = false
 			for _, a in pairs(type(p.addons) == "table" and p.addons or {}) do
 				for _, field in ipairs({ "perChar", "perCharBytes" }) do
 					local t = a[field]
-					if type(t) == "table" and t[legacy] ~= nil then
-						if t[key] == nil then t[key] = t[legacy] end
-						t[legacy] = nil
-						moved = true
+					if type(t) == "table" then
+						for _, old in ipairs(legacy) do
+							if t[old] ~= nil then
+								if t[key] == nil then t[key] = t[old] end
+								t[old] = nil
+								moved = true
+							end
+						end
 					end
 				end
 			end
-			-- Fill in the 0.2.1 source fields for this character's profiles either way.
 			if s.realm == "Unknown" then s.realm = nil end
-			s.surname = s.surname or select(2, ns.Character.Names())
+			s.surname = s.surname or surname
 			s.fullName = s.fullName or ns.Character.FullName()
 			s.ruleset = s.ruleset or ns.Character.Ruleset()
 			s.charKey = key
 			s.class = s.class or classToken
 			s.className = s.className or className
 			p.source = s
-			if moved then changed = changed + 1 end
+			changed = changed + 1
+			if moved then
+				ns.Debug(("Moved per-character captures of \"%s\" to %q."):format(tostring(p.name), key))
+			end
 		end
-	end
-	if changed > 0 then
-		ns.Debug(("Moved per-character captures in %d profile%s from %q to %q."):format(changed, changed == 1 and "" or "s", legacy, key))
 	end
 	return changed
 end
@@ -304,6 +321,11 @@ local function assemble(entries, tasks, results, charKey)
 			for g in pairs(e.aceDB) do a.aceDB[g] = true end
 			addons[e.name] = a
 		end
+		if task.aceKeys and r and r.copy then
+			a.aceKeys = a.aceKeys or {}
+			a.aceKeys[task.global] = task.aceKeys
+			if task.aceKeys.sharedCharKey then a.sharedCharKey = true end
+		end
 		if r and r.copy then
 			if task.perChar then
 				a.perChar[charKey] = a.perChar[charKey] or {}
@@ -345,10 +367,19 @@ local function startCapture(target)
 	local entries = ns.Discovery.GetChosen()
 	if #entries == 0 then return false, "No addons are ticked. Tick at least one addon to capture." end
 
+	-- Each AceDB database's own keys, read now: 0.3.0 applies per database with that database's key.
+	local aceDBs = ns.Character.AceDBDatabases()
+	local function aceKeys(e, g)
+		if not e.aceDB[g] then return nil end
+		local db = aceDBs[_G[g]]
+		return db and ns.Character.DescribeAceDB(db) or nil
+	end
 	local tasks = {}
 	for _, e in ipairs(entries) do
-		for _, g in ipairs(e.sv) do tasks[#tasks + 1] = { entry = e, global = g, label = e.title } end
-		for _, g in ipairs(e.perChar) do tasks[#tasks + 1] = { entry = e, global = g, label = e.title, perChar = true } end
+		for _, g in ipairs(e.sv) do tasks[#tasks + 1] = { entry = e, global = g, label = e.title, aceKeys = aceKeys(e, g) } end
+		for _, g in ipairs(e.perChar) do
+			tasks[#tasks + 1] = { entry = e, global = g, label = e.title, perChar = true, aceKeys = aceKeys(e, g) }
+		end
 	end
 
 	local charKey = Profiles.CharacterKey()

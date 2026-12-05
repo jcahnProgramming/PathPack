@@ -406,3 +406,44 @@ end)
 ns:On("ADDON_LOADED", function()
 	if loggedIn then Discovery.Invalidate() end
 end)
+
+---------------------------------------------------------------------------
+-- AceDB databases with their owners (0.2.2, /ppui debug)
+---------------------------------------------------------------------------
+-- Discovery.AceDBList() -> { { db, sv, global, addon }, ... } for every top-level AceDB database,
+-- sorted by addon then global. addon / global are nil when no source names them.
+function Discovery.AceDBList()
+	local dbs = ns.Character.AceDBDatabases()
+	local found = {}
+	local d = Discovery.Get()
+	if d then
+		for _, e in ipairs(d.list) do
+			for _, list in ipairs({ e.sv, e.perChar }) do
+				for _, g in ipairs(list) do
+					local t = _G[g]
+					if type(t) == "table" and dbs[t] and not found[t] then found[t] = { global = g, addon = e.name } end
+				end
+			end
+		end
+	end
+	local missing = false
+	for sv in pairs(dbs) do
+		if not found[sv] then missing = true break end
+	end
+	if missing then
+		for k, v in pairs(_G) do
+			if type(v) == "table" and dbs[v] and not found[v] and type(k) == "string" then found[v] = { global = k } end
+		end
+	end
+	local out = {}
+	for sv, db in pairs(dbs) do
+		local f = found[sv] or {}
+		out[#out + 1] = { db = db, sv = sv, global = f.global, addon = f.addon }
+	end
+	table.sort(out, function(a, b)
+		local aa, ab = (a.addon or "~"):lower(), (b.addon or "~"):lower()
+		if aa ~= ab then return aa < ab end
+		return (a.global or "~") < (b.global or "~")
+	end)
+	return out
+end

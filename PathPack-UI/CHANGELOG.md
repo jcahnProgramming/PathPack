@@ -3,6 +3,24 @@
 All notable changes to PathPack - UI are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.2.2]
+
+Fixes the AceDB character-key mismatch found in-game (`/ppui debug` on Path Vexley: live `"Path - "`, rebuilt `"Path Vexley"`).
+
+Cause: AceDB databases don't all share one key. When a newer embedded AceDB-3.0 loads, it swaps in its methods for existing databases but keeps each database's `keys`. AtlasLoot's copy (MINOR 28, `UnitName .. " - " .. GetRealmName()`) loads before the MINOR 40 copies, so the databases it created keep `"Path - "` for the whole session. With no realm, that key is the same for every character named Path. 0.2.1 sampled one live database and could pick that key.
+
+### Fixed
+- PathPack - UI's own per-character storage key is always built the way AceDB-3.0 MINOR 40 builds it: `"Name Surname"` when the client has surnames, otherwise `"Name - Realm"`, and just the name when there is neither. It's never read from a live database.
+
+### Added
+- Per-database AceDB keys. A capture records each captured AceDB database's own keys under `addons[addon].aceKeys[global] = { char, realm, profile, profileKeyFound, profileKeyValue, sharedCharKey }`. Here `profileKeyFound` and `profileKeyValue` give this character's entry in that database's `profileKeys`. 0.3.0 will apply per database with that database's key.
+- Shared-key databases. A database whose character key doesn't contain this character's surname (e.g. `"Path - "`) is marked `sharedCharKey`, and so is its addon entry. Card Details show "SHARED" on the addon and its global, with the note "This addon can't tell your same-named characters apart — applying will affect all of them."
+- `/ppui debug` lists every AceDB database, one line each: owning addon, global, character key, which AceDB generation built the key (MINOR 39+ or older), its `profileKeys` entry, and OK / SHARED. It also shows the live AceDB library's MINOR. The summary line shows the storage key (source: built), the earlier keys migrated from, and the display text.
+- The `/ppui status` Character line shows the storage key and how many AceDB databases use a shared key.
+
+### Changed
+- `PathPackUI_DB` schema 4. The 3 → 4 migration moves per-character captures that 0.2.1 stored under `"Path - "` (and any left under 0.2.0's `"Path-Unknown"`) to the storage key, for the character you're on. A profile counts as yours when its `source.surname` matches yours. Profiles from before 0.2.1 have no surname, so first name and class must match instead. Other characters' profiles move when those characters log in. Profiles saved before 0.2.2 have no `aceKeys`; Re-capture adds them.
+
 ## [0.2.1]
 
 Fixes from the first in-game test of 0.2.0.

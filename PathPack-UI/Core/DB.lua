@@ -3,7 +3,7 @@
 -- PathPackUI_DB (account-wide). Everything profile-related is account-wide, so any character can
 -- use any profile.
 --   {
---     schemaVersion = 3,
+--     schemaVersion = 4,
 --
 --     -- profiles: [profileId] = profile. profileId is a stable lowercase slug made from the name
 --     -- when the profile is first saved (also the preview file name, Previews/<profileId>.tga); a
@@ -18,8 +18,12 @@
 --     --         aceDB = { [svName] = true },              -- which ones (the 0.3.0 AceDB route)
 --     --         sv      = { [svName] = deep copy },       -- account-wide SavedVariables
 --     --         perChar = { [charKey] = { [svName] = deep copy } },  -- per-character SVs, only
---     --                 -- for the capturing character. charKey is AceDB-3.0's profileKeys key on
---     --                 -- this client ("Path Vexley" on Forever; Core/Character.lua)
+--     --                 -- for the capturing character. charKey is PathPack - UI's storage key,
+--     --                 -- built like AceDB-3.0 MINOR 40's ("Path Vexley" on Forever; Core/Character.lua)
+--     --         aceKeys = { [svName] = { char, realm, profile, profileKeyFound, profileKeyValue,
+--     --                                  sharedCharKey } },  -- each AceDB database's own keys at
+--     --                 -- capture (0.2.2); 0.3.0 applies per database with that database's key
+--     --         sharedCharKey = true when any of them can't tell same-named characters apart,
 --     --         bytes,                                    -- approximate serialized size
 --     --         svBytes = { [svName] = bytes }, perCharBytes = { [charKey] = { [svName] = bytes } },
 --     --         skipped = number of values left out (functions, userdata, frames, cycles) } },
@@ -72,7 +76,7 @@
 local _, ns = ...
 if not ns.ok then return end
 
-local SCHEMA_VERSION = 3
+local SCHEMA_VERSION = 4
 local CHAR_SCHEMA_VERSION = 1
 
 ns.SCHEMA_VERSION = SCHEMA_VERSION
@@ -154,6 +158,14 @@ local MIGRATIONS = {
 				end
 			end
 		end
+		if ns.Profiles and ns.Profiles.MigrateLegacyCharKeys then ns.Profiles.MigrateLegacyCharKeys(db) end
+	end,
+
+	-- 4 (0.2.2): 0.2.1 could store per-character captures under an old-format AceDB key ("Path - ",
+	-- the same for every character named Path). They move to the storage key ("Path Vexley") for the
+	-- character you're on; other characters' profiles move when they log in
+	-- (Profiles.MigrateLegacyCharKeys). Profiles saved before 0.2.2 have no aceKeys; Re-capture adds them.
+	[4] = function(db)
 		if ns.Profiles and ns.Profiles.MigrateLegacyCharKeys then ns.Profiles.MigrateLegacyCharKeys(db) end
 	end,
 }

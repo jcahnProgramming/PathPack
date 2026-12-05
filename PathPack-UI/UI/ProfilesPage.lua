@@ -623,6 +623,9 @@ local function getLine(card, i)
 	return fs
 end
 
+-- Two lines: a details line doesn't wrap.
+local SHARED_NOTE = { "SHARED: This addon can't tell your same-named characters apart —", "applying will affect all of them." }
+
 -- Fills the details expander; returns its height.
 local function fillDetails(card, p)
 	local n = 0
@@ -654,15 +657,25 @@ local function fillDetails(card, p)
 		parts[#parts + 1] = Profiles.FormatBytes(a.bytes)
 		local large = (a.bytes or 0) >= Profiles.LARGE_ADDON_BYTES
 		if large then parts[#parts + 1] = "large" end
-		add(table.concat(parts, " · "), large and "danger" or "text.primary")
+		if a.sharedCharKey then parts[#parts + 1] = "SHARED" end
+		add(table.concat(parts, " · "), (large or a.sharedCharKey) and "danger" or "text.primary")
 
 		local globals = {}
 		for g in pairs(a.sv or {}) do globals[#globals + 1] = g end
 		table.sort(globals)
+		local function aceSuffix(g)
+			local k = a.aceKeys and a.aceKeys[g]
+			if not k then return (a.aceDB and a.aceDB[g]) and ", AceDB" or "" end
+			return (", AceDB key %q%s"):format(tostring(k.char), k.sharedCharKey and " · SHARED" or "")
+		end
+		local function isShared(g)
+			local k = a.aceKeys and a.aceKeys[g]
+			return k and k.sharedCharKey
+		end
 		for _, g in ipairs(globals) do
 			local bytes = a.svBytes and a.svBytes[g]
-			add(("%s · account%s%s"):format(g, (a.aceDB and a.aceDB[g]) and ", AceDB" or "",
-				bytes and (" · " .. Profiles.FormatBytes(bytes)) or ""), "text.secondary", 14)
+			add(("%s · account%s%s"):format(g, aceSuffix(g),
+				bytes and (" · " .. Profiles.FormatBytes(bytes)) or ""), isShared(g) and "danger" or "text.secondary", 14)
 		end
 		local chars = {}
 		for charKey in pairs(a.perChar or {}) do chars[#chars + 1] = charKey end
@@ -673,8 +686,12 @@ local function fillDetails(card, p)
 			table.sort(perChar)
 			for _, g in ipairs(perChar) do
 				local bytes = a.perCharBytes and a.perCharBytes[charKey] and a.perCharBytes[charKey][g]
-				add(("%s · %s%s"):format(g, charKey, bytes and (" · " .. Profiles.FormatBytes(bytes)) or ""), "text.secondary", 14)
+				add(("%s · %s%s%s"):format(g, charKey, aceSuffix(g), bytes and (" · " .. Profiles.FormatBytes(bytes)) or ""),
+					isShared(g) and "danger" or "text.secondary", 14)
 			end
+		end
+		if a.sharedCharKey then
+			for _, text in ipairs(SHARED_NOTE) do add(text, "danger", 14) end
 		end
 		if (a.skipped or 0) > 0 then
 			add(("%d value%s left out (functions, frames, loops)"):format(a.skipped, a.skipped == 1 and "" or "s"), "text.secondary", 14)

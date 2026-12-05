@@ -4,13 +4,15 @@
 -- WoW Forever has no realms. It has rulesets (PvE, PvP, RP, RP-PvP, Hardcore) and surnames:
 -- UnitNameUnmodified("player") returns the first name and the surname, and GetRealmName() is empty.
 --
--- Character key: per-character captures are stored under the exact key AceDB-3.0 uses for
--- profileKeys on this client, so the 0.3.0 apply engine can point profileKeys at a profile with
--- the same key. The key is read from a live AceDB database (db.keys.char, read with rawget, so
--- AceDB's metatable never runs). Only when no AceDB database is loaded is it rebuilt with AceDB's
--- own code (AceDB-3.0 MINOR 40, the newest copy installed):
+-- Storage key (0.2.2): per-character captures are stored under the key AceDB-3.0 MINOR 40 (the
+-- newest copy installed) builds, made with the same calls:
 --   RegionalUniqueNamesEnabled() -> name .. " " .. surname         ("Path Vexley")
 --   otherwise                    -> name .. " - " .. GetRealmName()
+-- It is never read from a live database. AceDB databases don't all share one key: a newer AceDB
+-- that loads later swaps in its methods but keeps each existing database's keys, so databases
+-- created by an older embedded copy (AtlasLoot's MINOR 28 loads first) keep "Path - ", the same
+-- for every character named Path. Each captured database's own keys are recorded per database
+-- (Character.DescribeAceDB); ones that can't tell same-named characters apart are "shared".
 --
 -- Ruleset: built from C_GameRules like AceDB's realm key on Forever ("Hardcore", "RP-PvP", "RP",
 -- "PvP", "PvE"). Shown as "<name> · <ruleset> ruleset"; nil when the client has no rulesets.
@@ -88,47 +90,123 @@ function Character.CurrentDisplay()
 	return Character.Display(Character.FullName(), Character.Ruleset())
 end
 
--- The char key of a live AceDB database, or nil.
-local function liveAceDBKey()
-	local AceDB = LibStub and LibStub("AceDB-3.0", true)
-	local registry = AceDB and rawget(AceDB, "db_registry")
-	if type(registry) ~= "table" then return nil end
-	for db in pairs(registry) do
-		if type(db) == "table" then
-			local keys = rawget(db, "keys")
-			local key = type(keys) == "table" and rawget(keys, "char")
-			if type(key) == "string" and key ~= "" then return key end
-		end
+---------------------------------------------------------------------------
+-- Storage key
+---------------------------------------------------------------------------
+-- AceDB-3.0 MINOR 40's charKey, built the way it builds it: "Name Surname" when the client has
+-- surnames, otherwise "Name - Realm"; just the name when neither a surname nor a realm exists.
+local function builtKey()
+	local okU, name, second = call(UnitNameUnmodified, "player")
+	if not (okU and type(name) == "string") then
+		okU, name, second = call(UnitName, "player")
 	end
-	return nil
-end
-
--- AceDB-3.0 MINOR 40's charKey, built the same way it does.
-local function builtAceDBKey()
+	name = okU and nonEmpty(name) or "Unknown"
 	if Character.HasSurnames() then
-		local ok, name, surname = call(UnitNameUnmodified, "player")
-		if ok and type(name) == "string" then
-			return surname and (name .. " " .. tostring(surname)) or name
-		end
+		local surname = nonEmpty(second)
+		return surname and (name .. " " .. surname) or name
 	end
-	local ok, name = call(UnitNameUnmodified, "player")
-	if not (ok and type(name) == "string") then ok, name = call(UnitName, "player") end
-	local okRealm, realm = call(GetRealmName)
-	return tostring(ok and name or "Unknown") .. " - " .. tostring(okRealm and realm or "")
+	local realm = Character.Realm()
+	return realm and (name .. " - " .. realm) or name
 end
 
--- Character.Key() -> key, source ("acedb" | "built").
+-- Character.Key() -> PathPack - UI's storage key for per-character captures, "built".
+-- Always built (never read from a live AceDB database): databases created by an older embedded
+-- AceDB keep that version's key format for the whole session, and on Forever that older format
+-- ("Path - ") is the same for every character with the same first name. Each captured AceDB
+-- database's own keys are recorded separately (Character.DescribeAceDB).
 function Character.Key()
-	local live = liveAceDBKey()
-	if live then return live, "acedb" end
-	return builtAceDBKey(), "built"
+	return builtKey(), "built"
 end
 
--- The key PathPack - UI 0.2.0 used: UnitName .. "-" .. (GetRealmName() or "Unknown").
-function Character.LegacyKey()
+-- Keys earlier versions stored per-character captures under, for migration:
+--   0.2.0: UnitName .. "-" .. (GetRealmName() or "Unknown")  -> "Path-Unknown"
+--   0.2.1: a live AceDB database's key, which could be the old format
+--          UnitName .. " - " .. GetRealmName()               -> "Path - "
+function Character.LegacyKeys()
 	local ok, name = call(UnitName, "player")
 	name = ok and nonEmpty(name) or "Unknown"
-	return name .. "-" .. (Character.Realm() or "Unknown")
+	local okR, realm = call(GetRealmName)
+	realm = okR and type(realm) == "string" and realm or ""
+	local keys = {
+		name .. "-" .. (Character.Realm() or "Unknown"),
+		name .. " - " .. realm,
+	}
+	local current = builtKey()
+	local out = {}
+	for _, k in ipairs(keys) do
+		if k ~= current then out[#out + 1] = k end
+	end
+	return out
+end
+
+-- The 0.2.0 key (kept for the debug line).
+function Character.LegacyKey()
+	return Character.LegacyKeys()[1]
+end
+
+---------------------------------------------------------------------------
+-- AceDB databases
+---------------------------------------------------------------------------
+-- Character.AceDB() -> the live AceDB-3.0 library and its MINOR, or nil.
+function Character.AceDB()
+	if not LibStub then return nil end
+	local ok, lib, minor = pcall(LibStub, "AceDB-3.0", true)
+	if not ok or type(lib) ~= "table" then return nil end
+	return lib, minor
+end
+
+-- Character.AceDBDatabases() -> { [svTable] = db } for every top-level AceDB database.
+-- Read with rawget only: AceDB's db metatable creates sections on access.
+function Character.AceDBDatabases()
+	local out = {}
+	local lib = Character.AceDB()
+	local registry = lib and rawget(lib, "db_registry")
+	if type(registry) ~= "table" then return out end
+	for db in pairs(registry) do
+		if type(db) == "table" and rawget(db, "parent") == nil then
+			local sv = rawget(db, "sv")
+			if type(sv) == "table" then out[sv] = db end
+		end
+	end
+	return out
+end
+
+-- True when a database's char key is shared by same-first-name characters: the client has surnames
+-- and the key doesn't contain this character's surname (e.g. "Path - " from an older AceDB).
+function Character.IsSharedKey(charKey)
+	if type(charKey) ~= "string" then return false end
+	local _, surname = Character.Names()
+	if not surname then return false end
+	return charKey:find(surname, 1, true) == nil
+end
+
+-- Character.DescribeAceDB(db) -> { char, realm, profile, profileKeyFound, profileKeyValue,
+-- sharedCharKey } for one database, read now. profile is the active profile's name;
+-- profileKeyFound says whether sv.profileKeys has an entry for the database's char key.
+function Character.DescribeAceDB(db)
+	local keys = type(db) == "table" and rawget(db, "keys")
+	keys = type(keys) == "table" and keys or {}
+	local sv = type(db) == "table" and rawget(db, "sv")
+	local char = type(rawget(keys, "char")) == "string" and rawget(keys, "char") or nil
+	local profileKeys = type(sv) == "table" and rawget(sv, "profileKeys")
+	local value = (char and type(profileKeys) == "table") and rawget(profileKeys, char) or nil
+	return {
+		char = char,
+		realm = type(rawget(keys, "realm")) == "string" and rawget(keys, "realm") or nil,
+		profile = type(rawget(keys, "profile")) == "string" and rawget(keys, "profile") or nil,
+		profileKeyFound = value ~= nil,
+		profileKeyValue = type(value) == "string" and value or nil,
+		sharedCharKey = Character.IsSharedKey(char),
+	}
+end
+
+-- Character.AceDBKeyHint(charKey) -> which AceDB generation built the key, or nil.
+-- Databases don't record their AceDB version; on clients with surnames, MINOR 39+ builds
+-- "Name Surname" and older versions build "Name - Realm".
+function Character.AceDBKeyHint(charKey)
+	if not Character.HasSurnames() or type(charKey) ~= "string" then return nil end
+	if charKey == builtKey() then return "AceDB MINOR 39+ format" end
+	return "older AceDB format (before MINOR 39)"
 end
 
 -- Lines for /ppui debug: every name / realm / ruleset API this client has, raw.
@@ -172,11 +250,26 @@ function Character.DebugLines()
 	lines[#lines + 1] = "Constants.CharacterNameSeparatorConsts.CHARACTERNAME_SURNAME_SEPARATOR: "
 		.. (sep and ("%q"):format(tostring(sep.CHARACTERNAME_SURNAME_SEPARATOR)) or "(not in this client)")
 	lines[#lines + 1] = ("WOW_PROJECT_ID: %s (WOW_PROJECT_CAMELOT: %s)"):format(tostring(WOW_PROJECT_ID), tostring(WOW_PROJECT_CAMELOT))
-	local live, built = liveAceDBKey(), builtAceDBKey()
-	lines[#lines + 1] = ("AceDB char key: live %s, rebuilt %q%s"):format(live and ("%q"):format(live) or "(no AceDB db loaded)",
-		built, live and (live == built and " (match)" or " |cffe05a5a(MISMATCH)|r") or "")
+	local lib, minor = Character.AceDB()
+	lines[#lines + 1] = lib and ("AceDB-3.0 library: MINOR %s (the newest embedded copy; databases keep the key format of the copy that created them)"):format(tostring(minor))
+		or "AceDB-3.0 library: not loaded"
+	local list = ns.Discovery and ns.Discovery.AceDBList and ns.Discovery.AceDBList() or {}
+	for _, item in ipairs(list) do
+		local info = Character.DescribeAceDB(item.db)
+		local hint = Character.AceDBKeyHint(info.char)
+		lines[#lines + 1] = ("AceDB %s · %s · char %s%s · profileKeys %s · %s"):format(
+			item.addon or "(unknown addon)", item.global or "(global not found)",
+			info.char and ("%q"):format(info.char) or "?", hint and (" (" .. hint .. ")") or "",
+			info.profileKeyFound and ("-> %q"):format(tostring(info.profileKeyValue)) or "no entry",
+			info.sharedCharKey and "|cffe05a5aSHARED|r" or "OK")
+	end
+	if lib and #list == 0 then lines[#lines + 1] = "AceDB: no databases registered" end
 	local key, source = Character.Key()
-	lines[#lines + 1] = ("PathPack - UI: key %q (from %s), legacy 0.2.0 key %q, display %q"):format(key, source,
-		Character.LegacyKey(), Character.CurrentDisplay())
+	lines[#lines + 1] = ("PathPack - UI: storage key %q (source: %s), earlier keys migrated from: %s, display %q"):format(key, source,
+		table.concat((function()
+			local quoted = {}
+			for i, k in ipairs(Character.LegacyKeys()) do quoted[i] = ("%q"):format(k) end
+			return quoted
+		end)(), ", "), Character.CurrentDisplay())
 	return lines
 end
