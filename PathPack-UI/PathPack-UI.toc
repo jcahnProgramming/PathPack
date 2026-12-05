@@ -1,0 +1,15 @@
+## Interface: 16001
+## Title: PathPack - UI
+## Notes: UI profiles: save and swap your whole UI setup (addon and Blizzard settings) across characters. Requires PathPack.
+## Author: Path
+## Version: 0.1.0
+## RequiredDeps: PathPack
+## SavedVariables: PathPackUI_DB
+## SavedVariablesPerCharacter: PathPackUI_CharDB
+
+Init.lua
+Previews\manifest.lua
+Core\DB.lua
+Core\Registry.lua
+Core\Slash.lua
+UI\ProfilesPage.lua
