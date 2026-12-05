@@ -3,6 +3,17 @@
 All notable changes to PathPack (core) are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [Unreleased]
+
+### Added
+- **Window opacity slider** in the settings window's title bar, just left of the close button. It sets the **absolute background opacity** of the window and title-bar fills from 0% to 100% in 5% steps: 100% is fully solid and 0% is fully transparent, whatever alpha the theme preset's background has. The preset still sets the background color, and switching presets keeps the slider's value. Only the settings window is affected; other PathPack windows keep their preset background. Text, borders and widgets stay fully opaque, even at 0% (fully transparent background), so the window stays usable. Drag it, click it or use the mouse wheel on it. Hover it for "Window opacity" and the current value. Saved account-wide (`PathPackDB.settingsOpacity`, 0–100, default 100% = fully solid; out-of-range saved values are clamped) and applied whenever the window opens. `/pathpack status` (Interface) shows it.
+- `PathPack:RegisterSettingsPage(key, { label, order, build })` (additive; `API_VERSION` stays 2): other PathPack addons can add a page under **Interface** in the settings window, built with the settings widget kit. `PathPack:OpenSettings(key)` opens it. Used by PathPack - UI for its **UI Profiles** page.
+- Settings widget kit (`ns.SettingsKit`, as passed to `pageExtra` and `RegisterSettingsPage` builders): `createScrollArea(parent)` and `createSlider(parent, width, min, max, step, onChange)`.
+
+### Fixed
+- **Settings window scrolling.** The left navigation list had outgrown the window: with a page added under Interface (UI Profiles), the last row overlapped the footer ("Copy debug log" in dev builds). The nav list now sits in its own scroll area between the header and the footer, and the content pane scrolls too. Every page, including pages added with `RegisterSettingsPage`, scrolls inside the pane when it's taller than the pane. Pages don't need any changes: each page's height is measured from what it shows. A slim scrollbar in the theme's colors appears only when something overflows. Use the mouse wheel or drag the scrollbar. Switching pages starts the new page at the top.
+- `PathPack:OpenSettings(key)` (and so `/ppui`) scrolls the nav list so the selected page's row is visible.
+
 ## [0.5.0]
 
 ### Added

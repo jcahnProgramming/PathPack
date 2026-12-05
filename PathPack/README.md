@@ -13,14 +13,18 @@ Install PathPack plus the class packs you want, for example **PathPack - Priest*
 - Or open **Options > AddOns > PathPack** and click **Open PathPack settings**.
 
 The settings window has a navigation list on the left and a page on the right. Drag it by its
-header; Escape or the x closes it. The list only shows what applies to this character:
+header; Escape or the x closes it. The list and the page each scroll (mouse wheel or the slim
+scrollbar) when they're taller than the window. The small slider in the header, left of the x, sets
+the window's absolute background opacity (0% to 100%, saved account-wide): 100% is fully solid, 0%
+is fully transparent, and the theme preset only sets the background color. Text, borders and widgets stay
+fully opaque, so even at 0% the window stays readable and usable. The list only shows what applies to this character:
 
 | Section | Pages |
 | --- | --- |
 | **General** | Time To Level, Group Buffs, Minimap Button |
 | **Race** | one group per race, e.g. **Undead** → Dark Sacrifice Guard. Hidden when no race feature applies to you. |
 | **Class** | one group per class pack, e.g. **Priest** → Fortitude, Divine Spirit, Shadow Protection, Inner Fire, Fear Ward. Packs for other classes appear greyed out as "Not available on this character". |
-| **Interface** | Appearance (theme presets), Windows (every PathPack window) |
+| **Interface** | Appearance (theme presets), Windows (every PathPack window), and pages added by other PathPack addons, e.g. **UI Profiles** from PathPack - UI |
 
 Each feature page has the feature's description, an **Enabled** switch and the feature's own
 options. Changes apply immediately. They're saved per character, except the theme and the minimap
@@ -351,6 +355,34 @@ without breaking the caller; since 0.3.1).
 `PathPack.API_VERSION` is 2 since 0.3.0 (adds `RegisterBuffs` and `Panel`). Packs check
 `API_VERSION >= N` for the features they use.
 
+### Settings pages: `PathPack:RegisterSettingsPage` (unreleased, additive)
+
+An addon that needs a whole page of its own, not a feature page, adds one under **Interface**
+(after Appearance and Windows). PathPack - UI uses it for its UI Profiles page. `API_VERSION` stays
+2, so check that the function exists:
+
+```lua
+if type(PathPack.RegisterSettingsPage) == "function" then
+    PathPack:RegisterSettingsPage("myPage", {
+        label = "My Page",            -- nav label and page title
+        order = 100,                  -- optional; lower comes first
+        build = function(page, kit)   -- runs once, the first time the page is shown
+            page.desc:SetText("What this page is for.")
+            local text = kit.newText(page, 12, "text.primary")
+            text:SetPoint("TOPLEFT", page.desc, "BOTTOMLEFT", 0, -12)
+            page.Refresh = function(self) end -- optional; runs whenever the page is shown
+        end,
+    })
+end
+PathPack:OpenSettings("myPage")
+```
+
+`kit` is the settings window's widget kit (`newText`, `colorTex`, `addBorder`, `createButton`,
+`newSwitchRow`, `createSlider`, `createScrollArea`, `showTooltip`, ...). Everything made with it is
+restyled when the theme changes. Pages scroll inside the window automatically, so a page never needs
+its own scroll frame.
+The keys `appearance`, `windows` and `feature:...` are reserved.
+
 ### Group buffs: `PathPack:RegisterBuffs` (API 2)
 
 A class pack describes its buffs; the core does the rest (roster, aura scanning, the buff menu
@@ -529,7 +561,7 @@ the Core files. They register with the core's own module:
 | Variable | Scope | Holds |
 | --- | --- | --- |
 | `PathPackCharDB` | per character | feature on/off, feature options, window positions/locks/tooltips, debug flag, and (0.5.0) the Time To Level data below |
-| `PathPackDB` | account-wide (0.4.0) | theme preset, minimap button (`hide`, `lock`, `minimapPos`), features with `storage = "account"` |
+| `PathPackDB` | account-wide (0.4.0) | theme preset, minimap button (`hide`, `lock`, `minimapPos`), features with `storage = "account"`, settings window absolute background opacity (`settingsOpacity`, 0–100 percent, 100 = fully solid; unreleased) |
 
 Time To Level data in `PathPackCharDB` (0.5.0):
 

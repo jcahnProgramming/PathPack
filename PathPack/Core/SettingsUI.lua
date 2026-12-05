@@ -2,12 +2,15 @@
 -- Blizzard Settings (AddOns) panel with a button that opens it.
 --
 -- Layout (640 x 440, a Panel with key "settings"; drag it by its header; Escape closes it):
---   header  28px: "PP" mark, title, version, close button
+--   header  28px: "PP" mark, title, version, opacity slider, close button
+--   nav and content each scroll (slim themed scrollbar, shown only on overflow); pages are sized
+--   from their content after each Refresh, so they don't need to know about scrolling
 --   nav    170px: GENERAL / RACE / CLASS / INTERFACE, built from the registry (feature.category,
 --                feature.group). Only what applies to this character is listed: race features only
 --                for matching races, class packs for other classes greyed "Not available".
 --   content     : one page per feature (Enabled, child switches, options, info box), Appearance
---                (theme presets) and Windows (Show / Lock / Tooltips / Reset per Panel window)
+--                (theme presets) and Windows (Show / Lock / Tooltips / Reset per Panel window),
+--                plus pages other PathPack addons add with PathPack:RegisterSettingsPage
 --   footer  32px: "Copy debug log" (dev builds only), "Reset positions"
 --
 -- Every color and font comes from theme tokens; a theme change re-skins the whole window.
@@ -264,6 +267,177 @@ local function createIconButton(parent, icon, size, tooltipTitle, tooltipLine)
 	return b
 end
 
+---------------------------------------------------------------------------
+-- Scroll area: a clipped ScrollFrame with a slim themed scrollbar, shown only on overflow
+---------------------------------------------------------------------------
+local SCROLL_STEP = 40
+local BAR_W, BAR_INSET, THUMB_MIN = 3, 3, 16
+
+local function cursorY(frame)
+	local _, y = GetCursorPosition()
+	return y / (frame:GetEffectiveScale() or 1)
+end
+
+-- createScrollArea(parent) -> ScrollFrame. Put content in area.child (its width follows the area),
+-- then call area:SetContentHeight(h) after layout. Also area:SetScroll(y), area:GetScroll() and
+-- area:ScrollIntoView(top, bottom) (offsets from the child's top). Mouse wheel scrolls it; the
+-- thumb can be dragged.
+local function createScrollArea(parent)
+	local area = CreateFrame("ScrollFrame", nil, parent)
+	local child = CreateFrame("Frame", nil, area)
+	child:SetSize(1, 1)
+	area:SetScrollChild(child)
+	area.child = child
+	area.contentH = 0
+	area.scroll = 0
+
+	local bar = CreateFrame("Frame", nil, parent)
+	bar:SetPoint("TOPRIGHT", area, "TOPRIGHT", -BAR_INSET, -BAR_INSET)
+	bar:SetPoint("BOTTOMRIGHT", area, "BOTTOMRIGHT", -BAR_INSET, BAR_INSET)
+	bar:SetWidth(BAR_W)
+	bar:SetFrameLevel(area:GetFrameLevel() + 10)
+	bar.track = colorTex(bar:CreateTexture(nil, "BACKGROUND"), "row.line")
+	bar.track:SetAllPoints(bar)
+	bar:Hide()
+	area.bar = bar
+
+	local thumb = CreateFrame("Button", nil, bar)
+	thumb:SetWidth(BAR_W)
+	thumb:SetHitRectInsets(-4, -4, 0, 0)
+	thumb.tex = colorTex(thumb:CreateTexture(nil, "ARTWORK"), "switch.off")
+	thumb.tex:SetAllPoints(thumb)
+	bar.thumb = thumb
+
+	local function range()
+		return math.max(0, area.contentH - (area:GetHeight() or 0))
+	end
+
+	local function layoutBar()
+		local r = range()
+		if r <= 0 then bar:Hide() return end
+		bar:Show()
+		local trackH = bar:GetHeight() or 0
+		local thumbH = math.min(trackH, math.max(THUMB_MIN, math.floor(trackH * area:GetHeight() / area.contentH)))
+		thumb:SetHeight(thumbH)
+		thumb:ClearAllPoints()
+		thumb:SetPoint("TOP", bar, "TOP", 0, -math.floor((trackH - thumbH) * area.scroll / r + 0.5))
+	end
+
+	function area:SetScroll(y)
+		self.scroll = math.max(0, math.min(range(), y or 0))
+		self:SetVerticalScroll(self.scroll)
+		layoutBar()
+	end
+
+	function area:GetScroll()
+		return self.scroll
+	end
+
+	function area:SetContentHeight(h)
+		self.contentH = math.max(0, h or 0)
+		child:SetHeight(math.max(1, self.contentH))
+		if self.UpdateScrollChildRect then self:UpdateScrollChildRect() end
+		self:SetScroll(self.scroll)
+	end
+
+	function area:ScrollIntoView(top, bottom)
+		local viewH = self:GetHeight() or 0
+		if viewH <= 0 then return end -- not laid out yet
+		if top < self.scroll then
+			self:SetScroll(top)
+		elseif bottom > self.scroll + viewH then
+			self:SetScroll(bottom - viewH)
+		end
+	end
+
+	area:EnableMouseWheel(true)
+	area:SetScript("OnMouseWheel", function(self, delta) self:SetScroll(self.scroll - delta * SCROLL_STEP) end)
+	area:SetScript("OnSizeChanged", function(self, w)
+		child:SetWidth(math.max(1, w or self:GetWidth() or 1))
+		self:SetScroll(self.scroll)
+	end)
+
+	local function stopDrag(self)
+		self.dragging = false
+		self:SetScript("OnUpdate", nil)
+		if not self:IsMouseOver() then setTexToken(self.tex, "switch.off") end
+	end
+	thumb:SetScript("OnEnter", function(self) setTexToken(self.tex, "accent") end)
+	thumb:SetScript("OnLeave", function(self) if not self.dragging then setTexToken(self.tex, "switch.off") end end)
+	thumb:SetScript("OnMouseDown", function(self, button)
+		if button ~= "LeftButton" then return end
+		self.dragging = true
+		self.startY, self.startScroll = cursorY(self), area.scroll
+		self:SetScript("OnUpdate", function(s)
+			local free = (bar:GetHeight() or 0) - s:GetHeight()
+			if free <= 0 then return end
+			area:SetScroll(s.startScroll + (s.startY - cursorY(s)) * range() / free)
+		end)
+	end)
+	thumb:SetScript("OnMouseUp", stopDrag)
+	thumb:SetScript("OnHide", function(self) if self.dragging then stopDrag(self) end end)
+	return area
+end
+
+---------------------------------------------------------------------------
+-- Slider: a flat horizontal slider (2px track, accent fill, small knob)
+---------------------------------------------------------------------------
+local SLIDER_KNOB_W = 6
+
+-- createSlider(parent, width, minValue, maxValue, step, onChange(value)) -> Slider with
+-- :SetValueSilently(value) (moves the knob without calling onChange). Values snap to step.
+-- The mouse wheel moves it one step.
+local function createSlider(parent, width, minValue, maxValue, step, onChange)
+	local s = CreateFrame("Slider", nil, parent)
+	s:SetOrientation("HORIZONTAL")
+	s:SetSize(width, 12)
+	s:SetHitRectInsets(-2, -2, -4, -4)
+	s:SetMinMaxValues(minValue, maxValue)
+	s:SetValueStep(step)
+	if s.SetObeyStepOnDrag then s:SetObeyStepOnDrag(true) end
+	s.track = colorTex(s:CreateTexture(nil, "BACKGROUND"), "switch.off")
+	s.track:SetPoint("LEFT"); s.track:SetPoint("RIGHT"); s.track:SetHeight(2)
+	s.fill = colorTex(s:CreateTexture(nil, "ARTWORK"), "accent")
+	s.fill:SetPoint("LEFT", s.track, "LEFT", 0, 0)
+	s.fill:SetHeight(2)
+	s.knob = s:CreateTexture(nil, "OVERLAY")
+	s.knob:SetTexture("Interface\\Buttons\\WHITE8X8")
+	s.knob:SetSize(SLIDER_KNOB_W, 10)
+	tintTex(s.knob, "text.primary")
+	s:SetThumbTexture(s.knob)
+
+	local function snap(value)
+		local v = minValue + math.floor((value - minValue) / step + 0.5) * step
+		return math.max(minValue, math.min(maxValue, v))
+	end
+	local function updateFill(value)
+		local frac = (value - minValue) / (maxValue - minValue)
+		s.fill:SetWidth(math.max(1, frac * (width - SLIDER_KNOB_W) + SLIDER_KNOB_W / 2))
+	end
+
+	s:SetScript("OnValueChanged", function(self, value)
+		local v = snap(value)
+		updateFill(v)
+		if self.ppSilent or v == self.ppLast then return end
+		self.ppLast = v
+		if onChange then ns.SafeCall(onChange, v) end
+	end)
+	s.SetValueSilently = function(self, value)
+		local v = snap(value)
+		self.ppSilent = true
+		self.ppLast = v
+		self:SetValue(v)
+		self.ppSilent = false
+		updateFill(v)
+	end
+	s:EnableMouseWheel(true)
+	s:SetScript("OnMouseWheel", function(self, delta)
+		self:SetValue(snap(self:GetValue() + delta * step))
+	end)
+	updateFill(minValue)
+	return s
+end
+
 -- Widget kit for feature pages that add their own section (RegisterFeature pageExtra, 0.5.0).
 -- Everything made with it is restyled on theme changes like the rest of this window.
 ns.SettingsKit = {
@@ -278,8 +452,42 @@ ns.SettingsKit = {
 	showTooltip = function(...) return showTooltip(...) end,
 	hideTooltip = function(...) return hideTooltip(...) end,
 	playToggleSound = function(...) return playToggleSound(...) end,
+	createScrollArea = function(...) return createScrollArea(...) end,
+	createSlider = function(...) return createSlider(...) end,
 	-- newSwitchRow is defined further down; bound when it exists.
 }
+
+---------------------------------------------------------------------------
+-- Pages added by other PathPack addons (additive; API_VERSION stays 2)
+---------------------------------------------------------------------------
+-- PathPack:RegisterSettingsPage(key, { label = "UI Profiles", order = 100, build = fn(page, kit) })
+-- Lists a page under INTERFACE, after Appearance and Windows (lower order first). build runs once,
+-- the first time the page is shown: page is a blank page frame with page.title and page.desc, kit
+-- is ns.SettingsKit. build may set page.Refresh = function(self) ... end, which runs every time
+-- the page is shown or the window refreshes. Open it with PathPack:OpenSettings(key).
+local extraPages, extraOrder = {}, {}
+local RESERVED_KEYS = { appearance = true, windows = true }
+
+function PathPack:RegisterSettingsPage(key, def)
+	if type(key) ~= "string" or key == "" or RESERVED_KEYS[key] or key:find("^feature:") then
+		error("PathPack:RegisterSettingsPage(key, def): key must be a non-empty string other than \"appearance\", \"windows\" or \"feature:...\"", 2)
+	end
+	if type(def) ~= "table" or type(def.build) ~= "function" then
+		error("PathPack:RegisterSettingsPage(key, def): def.build must be a function", 2)
+	end
+	if def.order ~= nil and type(def.order) ~= "number" then
+		error("PathPack:RegisterSettingsPage: def.order must be a number or nil", 2)
+	end
+	if not extraPages[key] then extraOrder[#extraOrder + 1] = key end
+	extraPages[key] = { key = key, label = tostring(def.label or key), order = def.order or 100, build = def.build }
+	table.sort(extraOrder, function(a, b)
+		local oa, ob = extraPages[a].order, extraPages[b].order
+		if oa ~= ob then return oa < ob end
+		return a < b
+	end)
+	ns:NotifyChanged()
+	return true
+end
 
 ---------------------------------------------------------------------------
 -- Navigation model (from the registry)
@@ -360,6 +568,9 @@ local function buildModel()
 		{ kind = "item", key = "appearance", label = "Appearance", available = true },
 		{ kind = "item", key = "windows", label = "Windows", available = true },
 	} }
+	for _, key in ipairs(extraOrder) do
+		interface.rows[#interface.rows + 1] = { kind = "item", key = key, label = extraPages[key].label, available = true }
+	end
 
 	local sections = {}
 	for _, section in ipairs({ general, race, class, interface }) do
@@ -390,6 +601,7 @@ end
 -- Navigation widgets
 ---------------------------------------------------------------------------
 local navItems, navLabels = {}, {}
+local revealSelected = false -- scroll the nav so the selected row is visible on the next layout
 
 local function navItemOnClick(self)
 	if not self.entry then return end
@@ -400,7 +612,7 @@ end
 local function getNavItem(index)
 	local b = navItems[index]
 	if b then return b end
-	b = CreateFrame("Button", nil, window.nav)
+	b = CreateFrame("Button", nil, window.navScroll.child)
 	b:SetHeight(NAV_ITEM_H)
 	b.sel = colorTex(b:CreateTexture(nil, "BACKGROUND"), "accent.soft")
 	b.sel:SetAllPoints(b)
@@ -420,7 +632,7 @@ end
 local function getNavLabel(index)
 	local fs = navLabels[index]
 	if fs then return fs end
-	fs = newText(window.nav, 10, "text.secondary")
+	fs = newText(window.navScroll.child, 10, "text.secondary")
 	navLabels[index] = fs
 	return fs
 end
@@ -428,9 +640,10 @@ end
 local function layoutNav(sections)
 	for _, b in ipairs(navItems) do b:Hide() b.entry = nil end
 	for _, fs in ipairs(navLabels) do fs:Hide() end
-	local nav = window.nav
+	local nav = window.navScroll.child
 	local y = 10
 	local itemIndex, labelIndex = 0, 0
+	local selTop, selBottom
 	for _, section in ipairs(sections) do
 		labelIndex = labelIndex + 1
 		local header = getNavLabel(labelIndex)
@@ -456,6 +669,7 @@ local function layoutNav(sections)
 				b.label:SetPoint("RIGHT", b, "RIGHT", -6, 0)
 				b.label:SetText(row.label)
 				local isSelected = row.key == selected
+				if isSelected then selTop, selBottom = y, y + NAV_ITEM_H end
 				b.isSelected = isSelected
 				b.sel:SetShown(isSelected)
 				b.bar:SetShown(isSelected)
@@ -487,15 +701,29 @@ local function layoutNav(sections)
 		end
 		y = y + 8
 	end
+	window.navScroll:SetContentHeight(y)
+	if revealSelected and selTop then
+		local area, top, bottom = window.navScroll, math.max(0, selTop - 4), selBottom + 4
+		area:ScrollIntoView(top, bottom)
+		-- Again next frame: on the window's first show the area may not have its height yet.
+		if C_Timer and C_Timer.After then
+			C_Timer.After(0, function() ns.SafeCall(area.ScrollIntoView, area, top, bottom) end)
+		end
+	end
+	revealSelected = false
 end
 
 ---------------------------------------------------------------------------
 -- Page pieces
 ---------------------------------------------------------------------------
+-- Pages sit in the content pane's scroll area (window.pageScroll). A page's height is measured
+-- from what it shows after each Refresh (sizePage below), so pages never deal with scrolling.
 local function newPage()
-	local page = CreateFrame("Frame", nil, window.content)
-	page:SetPoint("TOPLEFT", window.content, "TOPLEFT", PAD_X, -PAD_Y)
-	page:SetPoint("BOTTOMRIGHT", window.content, "BOTTOMRIGHT", -PAD_X, PAD_Y)
+	local child = window.pageScroll.child
+	local page = CreateFrame("Frame", nil, child)
+	page:SetPoint("TOPLEFT", child, "TOPLEFT", PAD_X, -PAD_Y)
+	page:SetWidth(CONTENT_W)
+	page:SetHeight(1)
 	page:Hide()
 	page.title = newText(page, 16, "text.primary", true)
 	page.title:SetPoint("TOPLEFT", page, "TOPLEFT", 0, 0)
@@ -861,12 +1089,61 @@ local function getPage(entry)
 		page = buildAppearancePage()
 	elseif key == "windows" then
 		page = buildWindowsPage()
+	elseif extraPages[key] then
+		page = newPage()
+		page.title:SetText(extraPages[key].label)
+		page.Refresh = function() end
+		ns.SafeCall(extraPages[key].build, page, ns.SettingsKit)
 	else
 		page = buildFeaturePage(entry)
 	end
 	pages[key] = page
 	return page
 end
+
+-- Lowest bottom edge (screen units) of everything shown inside frame, `depth` frame levels down.
+local function lowestBottom(frame, depth, lowest)
+	for _, region in ipairs({ frame:GetRegions() }) do
+		if region:IsShown() then
+			local bottom = region:GetBottom()
+			if bottom and bottom < lowest then lowest = bottom end
+		end
+	end
+	for _, child in ipairs({ frame:GetChildren() }) do
+		if child:IsShown() then
+			local bottom = child:GetBottom()
+			if bottom and bottom < lowest then lowest = bottom end
+			if depth > 0 then lowest = lowestBottom(child, depth - 1, lowest) end
+		end
+	end
+	return lowest
+end
+
+-- Fits the page's height to its content (at least the visible pane) and updates the scroll range.
+local function sizePage(page)
+	local area = window.pageScroll
+	local minH = math.max(1, (area:GetHeight() or 0) - PAD_Y * 2)
+	page:SetHeight(minH)
+	local h = minH
+	local top = page:GetTop()
+	if top then h = math.max(minH, math.ceil(top - lowestBottom(page, 3, top))) end
+	page:SetHeight(h)
+	area:SetContentHeight(h + PAD_Y * 2)
+end
+
+-- Measures again one frame later, once new text and frames have their final size.
+local resizePending = false
+local function sizeShownPageLater()
+	if resizePending or not (C_Timer and C_Timer.After) then return end
+	resizePending = true
+	C_Timer.After(0, function()
+		resizePending = false
+		local page = selected and pages[selected]
+		if window and window:IsShown() and page and page:IsShown() then ns.SafeCall(sizePage, page) end
+	end)
+end
+
+local shownKey -- page currently shown; its scroll position is kept until another page is picked
 
 refresh = function()
 	if not (window and window:IsShown()) then return end
@@ -882,9 +1159,47 @@ refresh = function()
 	end
 	if entry then
 		local page = getPage(entry)
+		if shownKey ~= entry.key then window.pageScroll:SetScroll(0) end
+		shownKey = entry.key
 		page:Show()
 		page:Refresh()
+		sizePage(page)
+		sizeShownPageLater()
 	end
+end
+
+---------------------------------------------------------------------------
+-- Window opacity (title bar slider): absolute background alpha, saved account-wide
+---------------------------------------------------------------------------
+-- The slider owns the ALPHA of the window's background; the theme preset only supplies its COLOR.
+-- 100% = fully solid, 0% = fully transparent, whatever alpha the preset's panel.background has.
+-- The shared Panel fill (window.bg, also used by every other PathPack window and re-colored by
+-- Panel on theme changes) is hidden on this window; window.fill is its own fill, which only
+-- applyOpacity colors. The title-bar fill (panel.head) is a light tint drawn over that background,
+-- so it keeps the preset's tint strength scaled by the slider: solid at 100%, gone at 0%.
+-- 0% makes the fills fully transparent; text, borders and widgets stay opaque and usable.
+local OPACITY_MIN, OPACITY_MAX, OPACITY_STEP, OPACITY_DEFAULT = 0, 100, 5, 100
+
+-- Saved opacity in percent (PathPackDB.settingsOpacity), clamped; 100 when unset.
+local function getOpacity()
+	local db = ns:GetAccountDB()
+	local value = db and db.settingsOpacity
+	if type(value) ~= "number" then return OPACITY_DEFAULT end
+	return math.max(OPACITY_MIN, math.min(OPACITY_MAX, value))
+end
+
+local function applyOpacity()
+	if not window then return end
+	local alpha = getOpacity() / 100
+	local r, g, b = Theme:Get("panel.background")
+	window.fill:SetColorTexture(r, g, b, alpha)
+	window.head.bg:SetAlpha(alpha)
+end
+
+local function setOpacity(percent)
+	local db = ns:GetAccountDB()
+	if db then db.settingsOpacity = (percent ~= OPACITY_DEFAULT) and percent or nil end
+	applyOpacity()
 end
 
 ---------------------------------------------------------------------------
@@ -900,6 +1215,10 @@ local function createWindow()
 	f:SetSize(WIDTH, HEIGHT)
 	f:SetToplevel(true)
 	window = f
+	-- Own background fill (see applyOpacity); the shared Panel fill stays hidden on this window.
+	f.bg:Hide()
+	f.fill = f:CreateTexture(nil, "BACKGROUND")
+	f.fill:SetAllPoints(f)
 
 	-- Header
 	local head = CreateFrame("Frame", nil, f)
@@ -938,6 +1257,18 @@ local function createWindow()
 	head.close:SetScript("OnLeave", function(self) setTextStyle(self.text, "text.secondary") end)
 	f.head = head
 
+	-- Window opacity: the background fills only; text and widgets stay fully opaque.
+	local function showOpacityTooltip(self)
+		showTooltip(self, "Window opacity", ("%d%% (background only)"):format(getOpacity()))
+	end
+	head.opacity = createSlider(head, 60, OPACITY_MIN, OPACITY_MAX, OPACITY_STEP, function(value)
+		setOpacity(value)
+		if GameTooltip.IsOwned and GameTooltip:IsOwned(head.opacity) then showOpacityTooltip(head.opacity) end
+	end)
+	head.opacity:SetPoint("RIGHT", head.close, "LEFT", -8, 0)
+	head.opacity:SetScript("OnEnter", showOpacityTooltip)
+	head.opacity:SetScript("OnLeave", hideTooltip)
+
 	-- Nav (left) and content (right)
 	local nav = CreateFrame("Frame", nil, f)
 	nav:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -HEADER_H)
@@ -946,11 +1277,20 @@ local function createWindow()
 	nav.line = colorTex(nav:CreateTexture(nil, "BORDER"), "panel.border")
 	nav.line:SetPoint("TOPRIGHT"); nav.line:SetPoint("BOTTOMRIGHT"); nav.line:SetWidth(1)
 	f.nav = nav
+	-- The nav list scrolls between the header and the footer, so rows never overlap the footer.
+	f.navScroll = createScrollArea(nav)
+	f.navScroll:SetPoint("TOPLEFT", nav, "TOPLEFT", 0, 0)
+	f.navScroll:SetPoint("BOTTOMRIGHT", nav, "BOTTOMRIGHT", -1, 0)
+	f.navScroll.child:SetWidth(NAV_W - 2)
 
 	local content = CreateFrame("Frame", nil, f)
 	content:SetPoint("TOPLEFT", nav, "TOPRIGHT", 0, 0)
 	content:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -1, FOOTER_H)
 	f.content = content
+	-- Every page (core and RegisterSettingsPage) scrolls inside the pane when it's taller.
+	f.pageScroll = createScrollArea(content)
+	f.pageScroll:SetAllPoints(content)
+	f.pageScroll.child:SetWidth(WIDTH - NAV_W - 1)
 
 	-- Footer
 	local foot = CreateFrame("Frame", nil, f)
@@ -986,7 +1326,11 @@ local function createWindow()
 	end
 	--@end-debug@
 
-	f:SetScript("OnShow", function() refresh() end)
+	f:SetScript("OnShow", function()
+		applyOpacity()
+		head.opacity:SetValueSilently(getOpacity())
+		refresh()
+	end)
 	f:HookScript("OnHide", hideTooltip)
 
 	-- Close with Escape.
@@ -1000,6 +1344,7 @@ end
 function PathPack:OpenSettings(pageKey)
 	if not window then createWindow() end
 	if type(pageKey) == "string" then selected = pageKey end
+	revealSelected = true
 	window:Show()
 	window:Raise()
 	refresh()
@@ -1019,6 +1364,7 @@ Theme:OnChanged(function()
 	if not window then return end
 	restyleAll()
 	for _, s in ipairs(switches) do updateSwitch(s) end
+	applyOpacity() -- after the re-skin, so a preset change never overrides the slider's alpha
 	refresh()
 end)
 
@@ -1040,6 +1386,7 @@ ns:AddStatusSection("Interface", function()
 	lines[#lines + 1] = ("Theme preset: %s (%s), saved account-wide"):format(tostring(name), tostring(id))
 	local file = Theme:Get("font.primary")
 	lines[#lines + 1] = ("Font: %s (%s)"):format(Theme:GetFontSource(), tostring(file))
+	lines[#lines + 1] = ("Settings window opacity: %d%% (absolute background alpha), saved account-wide"):format(getOpacity())
 	lines[#lines + 1] = "Minimap button: " .. (ns.GetMinimapStateText and ns.GetMinimapStateText() or "not loaded")
 	for _, info in ipairs(Panel:GetWindows()) do
 		local s = ns:GetFrameState(info.key)

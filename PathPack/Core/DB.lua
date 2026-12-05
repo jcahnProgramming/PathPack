@@ -17,6 +17,8 @@
 --     theme   = "dark" | "alliance" | "horde" | "light" | "class",
 --     minimap = { hide, lock, minimapPos, showInCompartment },  -- LibDBIcon's db table
 --     modules = { [moduleId] = { [featureId] = true|false } },  -- features with storage = "account"
+--     settingsOpacity = 0..100 | nil,   -- settings window absolute background opacity in percent
+--                                       -- (100 = fully solid; nil = 100)
 --   }
 --
 -- Missing keys fall back to the feature's defaultEnabled. State for modules that aren't
@@ -40,6 +42,12 @@ local function ensureAccountDB()
 	if type(PathPackDB.theme) ~= "string" then PathPackDB.theme = "dark" end
 	if type(PathPackDB.minimap) ~= "table" then PathPackDB.minimap = {} end
 	if type(PathPackDB.modules) ~= "table" then PathPackDB.modules = {} end
+	local opacity = PathPackDB.settingsOpacity
+	if opacity ~= nil and type(opacity) ~= "number" then
+		PathPackDB.settingsOpacity = nil
+	elseif type(opacity) == "number" and (opacity < 0 or opacity > 100) then
+		PathPackDB.settingsOpacity = math.max(0, math.min(100, opacity)) -- in-range values are kept as is
+	end
 	return PathPackDB
 end
 
