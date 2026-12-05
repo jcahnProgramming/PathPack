@@ -11,7 +11,8 @@
 -- Saving runs the capture engine (Core/Capture.lua) over several frames; the profile is written
 -- only when every table has been copied, so a cancelled or failed capture changes nothing.
 -- Saving is refused in combat. Per-character SavedVariables are captured for the current
--- character only, under its "Name-Realm" key.
+-- character only, under AceDB-3.0's character key on this client ("Path Vexley" on Forever; see
+-- Core/Character.lua).
 local _, ns = ...
 if not ns.ok then return end
 
@@ -65,22 +66,23 @@ function Profiles.FormatDate(t)
 	return date("%Y-%m-%d %H:%M", t)
 end
 
+-- Profiles.FormatVersion(v) -> "v1.2.3" (a leading v/V in the addon's own Version is dropped
+-- first, so "v4.11" doesn't become "vv4.11"), or nil.
+function Profiles.FormatVersion(v)
+	if v == nil then return nil end
+	v = strtrim(tostring(v)):gsub("^[vV]%s*", "")
+	if v == "" then return nil end
+	return "v" .. v
+end
+ns.FormatVersion = Profiles.FormatVersion
+
 ---------------------------------------------------------------------------
 -- Character
 ---------------------------------------------------------------------------
-local function playerName()
-	local name = UnitName and UnitName("player")
-	return type(name) == "string" and name or "Unknown"
-end
-
-local function realmName()
-	local realm = GetRealmName and GetRealmName()
-	return type(realm) == "string" and realm ~= "" and realm or "Unknown"
-end
-
--- "Name-Realm" (with the realm's spaces kept), the key for per-character data.
+-- The key per-character captures are stored under: AceDB-3.0's profileKeys key on this client
+-- (Core/Character.lua).
 function Profiles.CharacterKey()
-	return playerName() .. "-" .. realmName()
+	return (ns.Character.Key())
 end
 
 -- Spec name, or nil: the specialization on clients that have one, otherwise the talent tree with
@@ -115,16 +117,86 @@ local function currentSpec()
 	return nil
 end
 
+local function classInfo()
+	if not UnitClass then return nil, nil end
+	local className, classToken = UnitClass("player")
+	return classToken, className
+end
+
+-- source = { character (first name), surname, fullName, ruleset, realm (only where the client has
+-- realms), charKey, class, className, spec }
 local function sourceInfo()
-	local className, classToken
-	if UnitClass then className, classToken = UnitClass("player") end
+	local name, surname = ns.Character.Names()
+	local classToken, className = classInfo()
 	return {
-		character = playerName(),
-		realm = realmName(),
+		character = name,
+		surname = surname,
+		fullName = ns.Character.FullName(),
+		ruleset = ns.Character.Ruleset(),
+		realm = ns.Character.Realm(),
+		charKey = Profiles.CharacterKey(),
 		class = classToken,
 		className = className,
 		spec = currentSpec(),
 	}
+end
+
+-- Profiles.SourceDisplay(profile) -> "Path Vexley · PvE ruleset (Shadow Priest)".
+function Profiles.SourceDisplay(p)
+	local s = p.source or {}
+	local who = ns.Character.Display(s.fullName or s.character, s.ruleset)
+	local what = s.spec and s.className and (s.spec .. " " .. s.className) or s.className
+	return what and (who .. " (" .. what .. ")") or who
+end
+
+---------------------------------------------------------------------------
+-- 0.2.0 character keys
+---------------------------------------------------------------------------
+-- 0.2.0 stored per-character captures under UnitName .. "-" .. (GetRealmName() or "Unknown"),
+-- "Path-Unknown" on Forever, which doesn't match AceDB's key and is the same for every character
+-- with that first name. A profile's per-character captures always come from its source character,
+-- so they are moved to the AceDB key when the character you're on is that source: same first name,
+-- same class, legacy key present. Runs on load and on every login, so each character claims its own
+-- profiles as it logs in. Returns the number of profiles changed.
+function Profiles.MigrateLegacyCharKeys(db)
+	db = db or ns:GetDB()
+	if not (db and type(db.profiles) == "table") then return 0 end
+	local legacy = ns.Character.LegacyKey()
+	local key = Profiles.CharacterKey()
+	if legacy == key then return 0 end
+	local name = ns.Character.Names()
+	local classToken, className = classInfo()
+	local changed = 0
+	for _, p in pairs(db.profiles) do
+		local s = type(p.source) == "table" and p.source or {}
+		if s.charKey == nil and s.character == name and (s.class == nil or s.class == classToken) then
+			local moved = false
+			for _, a in pairs(type(p.addons) == "table" and p.addons or {}) do
+				for _, field in ipairs({ "perChar", "perCharBytes" }) do
+					local t = a[field]
+					if type(t) == "table" and t[legacy] ~= nil then
+						if t[key] == nil then t[key] = t[legacy] end
+						t[legacy] = nil
+						moved = true
+					end
+				end
+			end
+			-- Fill in the 0.2.1 source fields for this character's profiles either way.
+			if s.realm == "Unknown" then s.realm = nil end
+			s.surname = s.surname or select(2, ns.Character.Names())
+			s.fullName = s.fullName or ns.Character.FullName()
+			s.ruleset = s.ruleset or ns.Character.Ruleset()
+			s.charKey = key
+			s.class = s.class or classToken
+			s.className = s.className or className
+			p.source = s
+			if moved then changed = changed + 1 end
+		end
+	end
+	if changed > 0 then
+		ns.Debug(("Moved per-character captures in %d profile%s from %q to %q."):format(changed, changed == 1 and "" or "s", legacy, key))
+	end
+	return changed
 end
 
 ---------------------------------------------------------------------------
@@ -330,6 +402,10 @@ local function startCapture(target)
 		profile.source = sourceInfo()
 		profile.addons = addons
 		profile.totalBytes = total
+		local db = ns:GetDB()
+		if db then
+			for addonName, a in pairs(addons) do db.snapshot.lastBytes[addonName] = a.bytes end
+		end
 
 		local count = Profiles.CountAddons(profile)
 		local verb = target.mode == "recapture" and "Re-captured" or "Saved"
@@ -396,3 +472,8 @@ function Profiles.Delete(id)
 	notify("delete")
 	return true
 end
+
+-- Characters that log in later claim their own 0.2.0 profiles (see MigrateLegacyCharKeys).
+ns:On("PLAYER_LOGIN", function()
+	if Profiles.MigrateLegacyCharKeys() > 0 then notify("rekey") end
+end)

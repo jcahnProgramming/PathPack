@@ -225,7 +225,8 @@ local function updateStatus()
 	elseif inCombat() then
 		token, label = "danger", "In combat: saving is blocked until combat ends."
 	else
-		token, label = "text.secondary", "Captures every ticked addon below. Per-character settings are taken from this character."
+		token, label = "text.secondary", ("Captures every ticked addon below. Per-character settings are taken from %s."):format(
+			ns.Character.CurrentDisplay())
 	end
 	kit.setTextStyle(text, token)
 	text:ClearAllPoints()
@@ -251,6 +252,9 @@ local function updateChecklistCount()
 	header.right:SetText(("%d of %d ticked"):format(#Discovery.GetChosen(), #d.list))
 end
 
+local DATA_TOOLTIP = "Content database, not UI settings — usually not worth saving in a UI profile"
+local TAG_W = 34
+
 local function showRowTooltip(row)
 	local e = row.entry
 	if not e then return end
@@ -266,7 +270,14 @@ local function showRowTooltip(row)
 	end
 	lines[#lines + 1] = "Found via: " .. table.concat(found, ", ")
 	if e.pseudo then lines[#lines + 1] = "No loaded addon owns this global; it's listed under its own name." end
-	if e.defaultOff then lines[#lines + 1] = "Off by default: its data can be very large." end
+	if e.kind == "data" then
+		table.insert(lines, 1, DATA_TOOLTIP)
+	elseif e.defaultOff then
+		lines[#lines + 1] = "Off by default: its data can be very large."
+	end
+	local db = ns:GetDB()
+	local last = db and db.snapshot.lastBytes[e.name]
+	if last then lines[#lines + 1] = "Last captured size: " .. Profiles.FormatBytes(last) end
 	kit.showTooltip(row, e.title, unpack(lines))
 end
 
@@ -281,6 +292,18 @@ local function getCheckRow(i)
 	end)
 	row:SetHeight(SWITCH_ROW_H)
 	row.label:SetWidth(LABEL_W)
+	-- DATA tag: a small outlined chip after the name column, with its own tooltip.
+	row.tag = CreateFrame("Frame", nil, row)
+	row.tag:SetSize(TAG_W, 14)
+	row.tag:SetPoint("LEFT", row, "LEFT", LABEL_W + 10, 0)
+	kit.addBorder(row.tag, "accent")
+	row.tag.text = kit.newText(row.tag, 9, "accent", true)
+	row.tag.text:SetPoint("CENTER", row.tag, "CENTER", 0, 0)
+	row.tag.text:SetText("DATA")
+	row.tag:EnableMouse(true)
+	row.tag:SetScript("OnEnter", function(self) kit.showTooltip(self, "Data addon", DATA_TOOLTIP) end)
+	row.tag:SetScript("OnLeave", function() kit.hideTooltip() end)
+	row.tag:SetScript("OnMouseUp", function() if row.switch:IsEnabled() then row.switch:Click() end end)
 	row.meta = kit.newText(row, 10, "text.secondary")
 	row.meta:SetPoint("LEFT", row, "LEFT", LABEL_W + 10, 0)
 	row.remove = kit.createButton(row, "Remove", 56, 18, {
@@ -302,12 +325,16 @@ end
 
 local function entryMeta(e)
 	local parts = {}
-	if e.version then parts[#parts + 1] = "v" .. e.version end
+	local version = ns.FormatVersion(e.version)
+	if version then parts[#parts + 1] = version end
 	if e.isAceDB then parts[#parts + 1] = "AceDB" end
 	local n = #e.sv + #e.perChar
 	local tables = ("%d table%s"):format(n, n == 1 and "" or "s")
 	if #e.perChar > 0 then tables = tables .. (" (%d per char.)"):format(#e.perChar) end
 	parts[#parts + 1] = tables
+	local db = ns:GetDB()
+	local last = db and db.snapshot.lastBytes[e.name]
+	if last then parts[#parts + 1] = "last " .. Profiles.FormatBytes(last) end
 	return table.concat(parts, " · ")
 end
 
@@ -402,8 +429,10 @@ local function layoutChecklist(y)
 				row.meta:SetText(entryMeta(e))
 				local custom = next(e.custom) ~= nil and e.pseudo
 				row.remove:SetShown(custom and true or false)
+				local isData = e.kind == "data"
+				row.tag:SetShown(isData)
 				row.meta:ClearAllPoints()
-				row.meta:SetPoint("LEFT", row, "LEFT", LABEL_W + 10, 0)
+				row.meta:SetPoint("LEFT", row, "LEFT", LABEL_W + 10 + (isData and (TAG_W + 8) or 0), 0)
 				row.meta:SetPoint("RIGHT", custom and row.remove or row.switch, "LEFT", -10, 0)
 				row.switch:SetChecked(Discovery.IsChosen(e))
 				place(row, y, SWITCH_ROW_H)
@@ -440,13 +469,6 @@ local cards = {}
 
 local function closeInlineState()
 	ui.renaming, ui.confirm, ui.cardError = nil, nil, nil
-end
-
-local function sourceText(p)
-	local s = p.source or {}
-	local who = s.character and (s.character .. (s.realm and ("-" .. s.realm) or "")) or "unknown character"
-	local what = s.spec and s.className and (s.spec .. " " .. s.className) or s.className
-	return what and (who .. " (" .. what .. ")") or who
 end
 
 local function commitRename(card)
@@ -626,7 +648,8 @@ local function fillDetails(card, p)
 	for _, name in ipairs(names) do
 		local a = p.addons[name]
 		local parts = { name }
-		if a.version then parts[#parts + 1] = "v" .. tostring(a.version) end
+		local version = ns.FormatVersion(a.version)
+		if version then parts[#parts + 1] = version end
 		if a.isAceDB then parts[#parts + 1] = "AceDB" end
 		parts[#parts + 1] = Profiles.FormatBytes(a.bytes)
 		local large = (a.bytes or 0) >= Profiles.LARGE_ADDON_BYTES
@@ -666,7 +689,7 @@ local function layoutCard(card, p, busy)
 	card.profileId = p.id
 	card.name:SetText(p.name)
 	local count = Profiles.CountAddons(p)
-	card.meta:SetText(("%s · %s · %d addon%s · %s"):format(Profiles.FormatDate(p.updatedAt), sourceText(p),
+	card.meta:SetText(("%s · %s · %d addon%s · %s"):format(Profiles.FormatDate(p.updatedAt), Profiles.SourceDisplay(p),
 		count, count == 1 and "" or "s", Profiles.FormatBytes(p.totalBytes)))
 
 	local y = CARD_PAD + 16 + 5 + 13
@@ -815,7 +838,7 @@ local function layout()
 	local mode = Discovery.GetMetadataMode()
 	body.footer:ClearAllPoints()
 	body.footer:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -y)
-	body.footer:SetText(("PathPack - UI v%s · schema %s · SavedVariables from %s"):format(tostring(PathPackUI.VERSION),
+	body.footer:SetText(("PathPack - UI %s · schema %s · SavedVariables from %s"):format(ns.FormatVersion(PathPackUI.VERSION) or "dev",
 		db and tostring(db.schemaVersion) or "?",
 		mode == "runtime" and ".toc metadata" or (mode == "fallback" and "registry + known addons + AceDB" or "-")))
 	y = y + 14

@@ -15,7 +15,7 @@
 -- Only addons that are loaded and have at least one global that exists and is a table are listed.
 -- PathPack - UI's own SavedVariables are never captured (profiles would contain themselves).
 --
--- Each entry: { name, title, version, isAceDB, aceDB = { [global] = true }, defaultOff,
+-- Each entry: { name, title, version, isAceDB, aceDB = { [global] = true }, defaultOff, kind,
 --   sv = { account-wide globals }, perChar = { per-character globals }, custom = { [global] = true },
 --   pseudo = true when no loaded addon owns it (listed under the global's name),
 --   sources = { metadata, registry, known, acedb, custom = true } }
@@ -154,9 +154,16 @@ local function aceDBTables()
 	return set, true
 end
 
+-- "data" for content databases (Data/KnownAddons.lua kind), else nil.
+function Discovery.Kind(addon)
+	local known = ns.KnownAddons and ns.KnownAddons[addon]
+	return known and known.kind or nil
+end
+
+-- Unticked until the player ticks it: WeakAuras (size) and data addons.
 function Discovery.IsDefaultOff(addon)
 	local known = ns.KnownAddons and ns.KnownAddons[addon]
-	return DEFAULT_OFF[addon] or (known and known.defaultOff) or false
+	return DEFAULT_OFF[addon] or (known and (known.defaultOff or known.kind == "data")) or false
 end
 
 ---------------------------------------------------------------------------
@@ -261,6 +268,7 @@ local function build()
 					version = (not c.pseudo) and metadata(c.addon, "Version") or nil,
 					pseudo = c.pseudo or nil,
 					defaultOff = Discovery.IsDefaultOff(c.addon),
+					kind = Discovery.Kind(c.addon),
 					isAceDB = false,
 					aceDB = {},
 					sv = {},
@@ -333,16 +341,12 @@ function Discovery.IsChosen(entry)
 	return not entry.defaultOff
 end
 
+-- Every choice the player makes is stored (from 0.2.1), so a later change of an addon's default
+-- never overrides it. Addons the player hasn't touched follow their default.
 function Discovery.SetChosen(addon, on)
 	local db = ns:GetDB()
 	if not db then return end
-	local default = not Discovery.IsDefaultOff(addon)
-	-- Only differences from the default are stored, so new addons follow the default.
-	if (on and true or false) == default then
-		db.snapshot.choices[addon] = nil
-	else
-		db.snapshot.choices[addon] = on and true or false
-	end
+	db.snapshot.choices[addon] = on and true or false
 end
 
 -- Discovery.GetChosen() -> list of chosen entries.

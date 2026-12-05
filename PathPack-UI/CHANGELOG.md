@@ -3,6 +3,29 @@
 All notable changes to PathPack - UI are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.2.1]
+
+Fixes from the first in-game test of 0.2.0.
+
+### Fixed
+- Versions starting with "v" or "V" no longer show twice ("vv4.11.37"). A leading v/V is dropped before PathPack - UI adds its own. This applies everywhere a version is shown: the checklist, card details, `/ppui status` and the page footer.
+- Cards showed "Path-Unknown (Priest)". WoW Forever has rulesets instead of realms, and `GetRealmName()` is empty there. Cards and the status line now show "Path Vexley · PvE ruleset". When the client has no rulesets they show just the name, never "Unknown" and never "realm".
+- Per-character captures are now stored under the exact key AceDB-3.0 uses for `profileKeys` on this client, so 0.3.0 can apply them. The installed AceDB (MINOR 40) uses `"Name Surname"` from `UnitNameUnmodified("player")` when `RegionalUniqueNamesEnabled()` is true; otherwise it uses `"Name - Realm"`. PathPack - UI reads the key from a live AceDB database (`db.keys.char`). It rebuilds it with AceDB's own code only when no AceDB database is loaded. The ruleset is stored separately (`source.ruleset`).
+
+### Added
+- `/ppui debug` prints the raw results of the name, realm and ruleset APIs on this client: `GetRealmName`, `GetNormalizedRealmName`, `UnitName`, `UnitNameUnmodified`, `UnitFullName`, `RegionalUniqueNamesEnabled`, the three `C_GameRules` rulesets, `IsHardcoreActive`, the surname separator and `WOW_PROJECT_ID`. It also prints the live and rebuilt AceDB character keys (with a match check), PathPack - UI's key, the 0.2.0 key and the display text. `/ppui status` gains a Character line.
+- Data addons: `Data/KnownAddons.lua` tags content databases with `kind = "data"`: Questie, QuestieTrace, RestedXP Guides, AtlasLoot and its modules, AtlasBIStooltips, Gargul_ItemData and !BugGrabber. They start unticked and show a DATA tag with a tooltip. Choices you've stored are kept. From now on every tick and untick is stored, so a later change to an addon's default never overrides a choice you made.
+- Each checklist row shows the addon's size at its last capture ("last 1.2 MB"), so the big ones stand out.
+
+### Changed
+- `PathPackUI_DB` schema 3. The 2 → 3 migration:
+  - Moves the current character's per-character captures from 0.2.0's key (`Path-Unknown`) to the AceDB key.
+  - Removes the `"Unknown"` realm placeholder from profile sources.
+  - Fills `snapshot.lastBytes` from each addon's most recent capture.
+  
+  0.2.0's key was the same for every character with the same first name. So a profile is only moved when the character you're on matches its source's first name and class. Other characters' profiles are moved when those characters log in.
+- Profile `source` gains `surname`, `fullName`, `ruleset` and `charKey`. `realm` is set only on clients that have realms.
+
 ## [0.2.0]
 
 Snapshot engine: save your current UI as a named profile. Profiles can't be applied yet (0.3.0).

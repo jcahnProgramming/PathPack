@@ -9,6 +9,10 @@
 --     sv      = { account-wide SavedVariables globals },
 --     perChar = { SavedVariablesPerCharacter globals },     -- optional
 --     defaultOff = true,                                    -- optional: unticked in the checklist
+--     kind = "data",                                        -- optional (0.2.1): a content database
+--                                                           -- (quests, loot, guides, item caches,
+--                                                           -- error logs), not UI settings. Starts
+--                                                           -- unticked and gets a DATA tag.
 --   }
 --
 -- "verified": read from the addon's .toc in the WoW Forever AddOns folder on 2026-12-04 (every
@@ -19,17 +23,26 @@ if not ns.ok then return end
 
 ns.KnownAddons = {
 	-- verified ---------------------------------------------------------------
-	["!BugGrabber"]            = { sv = { "BugGrabberDB" } },
+	["!BugGrabber"]            = { sv = { "BugGrabberDB" }, kind = "data" },           -- captured errors
 	["AccountPlayed"]          = { sv = { "AccountPlayedDB", "AccountPlayedMinimapDB", "AccountPlayedPopupDB" } },
-	["AtlasBIStooltips"]       = { sv = { "slcDB" } },
-	["AtlasLootClassic"]       = { sv = { "AtlasLootClassicDB", "AtlasLootForeverTweaksDB" } },
+	["AtlasBIStooltips"]       = { sv = { "slcDB" }, kind = "data" },                  -- BiS lists
+	["AtlasLootClassic"]       = { sv = { "AtlasLootClassicDB", "AtlasLootForeverTweaksDB" }, kind = "data" },
+	-- AtlasLoot's load-on-demand modules have no SavedVariables of their own today; listed so a
+	-- future one starts unticked.
+	["AtlasLootClassic_Collections"]      = { sv = {}, kind = "data" },
+	["AtlasLootClassic_Crafting"]         = { sv = {}, kind = "data" },
+	["AtlasLootClassic_Data"]             = { sv = {}, kind = "data" },
+	["AtlasLootClassic_DungeonsAndRaids"] = { sv = {}, kind = "data" },
+	["AtlasLootClassic_Factions"]         = { sv = {}, kind = "data" },
+	["AtlasLootClassic_Options"]          = { sv = {}, kind = "data" },
+	["AtlasLootClassic_PvP"]              = { sv = {}, kind = "data" },
 	["BetterBags"]             = { sv = { "BetterBagsDB", "BetterBagsPerfDB" } },
 	["BugSack"]                = { sv = { "BugSackDB", "BugSackLDBIconDB" } },
 	-- Its .toc separates the two names with a space instead of a comma; both are listed.
 	["EasyChatChannelButtons"] = { sv = { "ECB_DB", "EasyChatChannelButtonsDB" } },
 	["ElvUI"]                  = { sv = { "ElvDB", "ElvPrivateDB" }, perChar = { "ElvCharacterDB" } },
 	["Gargul"]                 = { sv = { "GargulDB" } },
-	["Gargul_ItemData"]        = { sv = { "GargulItemDataDB", "GargulSkippedItemDB" } },
+	["Gargul_ItemData"]        = { sv = { "GargulItemDataDB", "GargulSkippedItemDB" }, kind = "data" }, -- item cache
 	["LootReserve"]            = { sv = { "LootReserveGlobalSave" }, perChar = { "LootReserveCharacterSave" } },
 	["Masque"]                 = { sv = { "MasqueDB" } },
 	["MasqueBlizzBars"]        = { sv = { "MasqueBlizzBars" } },
@@ -38,10 +51,10 @@ ns.KnownAddons = {
 	["PathPack"]               = { sv = { "PathPackDB" }, perChar = { "PathPackCharDB" } },
 	["Pathfinder"]             = { sv = { "PathfinderDB" }, perChar = { "PathfinderCharDB" } },
 	["Plater"]                 = { sv = { "PlaterDB", "PlaterLanguage", "PlaterLogs", "PlaterBackup" }, perChar = { "PlaterDBChr" } },
-	["Questie"]                = { sv = { "QuestieConfig", "QuestieProfilerEnabled" }, perChar = { "QuestieConfigCharacter" } },
-	["QuestieTrace"]           = { sv = { "QuestieTrace", "QuestieTraceDumps" }, perChar = { "QuestieTraceCharacter" } },
+	["Questie"]                = { sv = { "QuestieConfig", "QuestieProfilerEnabled" }, perChar = { "QuestieConfigCharacter" }, kind = "data" },
+	["QuestieTrace"]           = { sv = { "QuestieTrace", "QuestieTraceDumps" }, perChar = { "QuestieTraceCharacter" }, kind = "data" },
 	["RXPGuides"]              = { sv = { "RXPData", "RXPDB", "RXPSettings", "RXPString" },
-	                               perChar = { "RXPCData", "RXPCTrackingData", "RXPCComms", "RXPCSettings" } },
+	                               perChar = { "RXPCData", "RXPCTrackingData", "RXPCComms", "RXPCSettings" }, kind = "data" },
 	["SimpleAddonManager"]     = { sv = { "SimpleAddonManagerDB" } },
 	["TidyPlates_ThreatPlates"] = { sv = { "ThreatPlatesDB" } },
 

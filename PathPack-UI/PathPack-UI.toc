@@ -2,7 +2,7 @@
 ## Title: PathPack - UI
 ## Notes: UI profiles: save and swap your whole UI setup (addon and Blizzard settings) across characters. Requires PathPack.
 ## Author: Path
-## Version: 0.2.0
+## Version: 0.2.1
 ## RequiredDeps: PathPack
 ## SavedVariables: PathPackUI_DB
 ## SavedVariablesPerCharacter: PathPackUI_CharDB
@@ -12,6 +12,7 @@ Previews\manifest.lua
 Data\KnownAddons.lua
 Core\DB.lua
 Core\Registry.lua
+Core\Character.lua
 Core\Discovery.lua
 Core\Capture.lua
 Core\Profiles.lua

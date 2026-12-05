@@ -3,22 +3,25 @@
 -- PathPackUI_DB (account-wide). Everything profile-related is account-wide, so any character can
 -- use any profile.
 --   {
---     schemaVersion = 2,
+--     schemaVersion = 3,
 --
 --     -- profiles: [profileId] = profile. profileId is a stable lowercase slug made from the name
 --     -- when the profile is first saved (also the preview file name, Previews/<profileId>.tga); a
 --     -- rename keeps it. Written by the snapshot engine (0.2.0, Core/Profiles.lua):
 --     --   { id, name, createdAt, updatedAt,              -- time() values
---     --     source = { character, realm, class, className, spec },   -- who captured it
+--     --     source = { character, surname, fullName, ruleset, realm, charKey,  -- who captured it
+--     --                class, className, spec },  -- (0.2.1: surname..charKey; realm only where
+--     --                                           -- the client has realms, never on Forever)
 --     --     addons = { [addonName] = {
 --     --         version,                                  -- the addon's .toc Version, or nil
 --     --         isAceDB,                                  -- any of its globals is an AceDB-3.0 db
 --     --         aceDB = { [svName] = true },              -- which ones (the 0.3.0 AceDB route)
 --     --         sv      = { [svName] = deep copy },       -- account-wide SavedVariables
---     --         perChar = { ["Name-Realm"] = { [svName] = deep copy } },  -- per-character SVs,
---     --                                                   -- only for the capturing character
+--     --         perChar = { [charKey] = { [svName] = deep copy } },  -- per-character SVs, only
+--     --                 -- for the capturing character. charKey is AceDB-3.0's profileKeys key on
+--     --                 -- this client ("Path Vexley" on Forever; Core/Character.lua)
 --     --         bytes,                                    -- approximate serialized size
---     --         svBytes = { [svName] = bytes }, perCharBytes = { ["Name-Realm"] = { [svName] = bytes } },
+--     --         svBytes = { [svName] = bytes }, perCharBytes = { [charKey] = { [svName] = bytes } },
 --     --         skipped = number of values left out (functions, userdata, frames, cycles) } },
 --     --     totalBytes,
 --     --     previewCapturedAt = nil,                     -- reserved for 0.7.0 previews
@@ -28,8 +31,9 @@
 --
 --     -- snapshot: Save settings remembered between saves (0.2.0).
 --     --   { choices = { [addonName] = true | false },  -- checklist; missing = default (on, except
---     --                                                -- addons marked defaultOff like WeakAuras)
+--     --                                                -- WeakAuras and kind = "data" addons)
 --     --     extraGlobals = { [globalName] = true },     -- added with "+ Add global"
+--     --     lastBytes = { [addonName] = bytes },        -- size at its last capture (0.2.1)
 --     --     checklistCollapsed = true | nil }
 --     snapshot = {},
 --
@@ -68,7 +72,7 @@
 local _, ns = ...
 if not ns.ok then return end
 
-local SCHEMA_VERSION = 2
+local SCHEMA_VERSION = 3
 local CHAR_SCHEMA_VERSION = 1
 
 ns.SCHEMA_VERSION = SCHEMA_VERSION
@@ -127,6 +131,31 @@ local MIGRATIONS = {
 			end
 		end
 	end,
+
+	-- 3 (0.2.1): character keys and last captured sizes.
+	--  - Per-character captures move from 0.2.0's "Name-Realm" key ("Path-Unknown" on Forever) to
+	--    AceDB's key ("Path Vexley") for the character you're on; other characters' profiles are
+	--    moved when those characters log in (Profiles.MigrateLegacyCharKeys, Core/Profiles.lua).
+	--  - source.realm "Unknown" (0.2.0's placeholder on clients without realms) is removed.
+	--  - snapshot.lastBytes is filled from each addon's most recent capture.
+	[3] = function(db)
+		if not isTable(db.snapshot) then db.snapshot = {} end
+		if not isTable(db.snapshot.lastBytes) then db.snapshot.lastBytes = {} end
+		local newest = {}
+		for _, profile in pairs(db.profiles) do
+			if isTable(profile) then
+				if isTable(profile.source) and profile.source.realm == "Unknown" then profile.source.realm = nil end
+				for addonName, entry in pairs(isTable(profile.addons) and profile.addons or {}) do
+					local at = tonumber(profile.updatedAt) or 0
+					if isTable(entry) and tonumber(entry.bytes) and (newest[addonName] == nil or at > newest[addonName]) then
+						newest[addonName] = at
+						db.snapshot.lastBytes[addonName] = entry.bytes
+					end
+				end
+			end
+		end
+		if ns.Profiles and ns.Profiles.MigrateLegacyCharKeys then ns.Profiles.MigrateLegacyCharKeys(db) end
+	end,
 }
 
 -- Per-character migrations: [toVersion] = function(charDB). None yet.
@@ -168,6 +197,7 @@ local function ensureAccountDB()
 	local snapshot = PathPackUI_DB.snapshot
 	if type(snapshot.choices) ~= "table" then snapshot.choices = {} end
 	if type(snapshot.extraGlobals) ~= "table" then snapshot.extraGlobals = {} end
+	if type(snapshot.lastBytes) ~= "table" then snapshot.lastBytes = {} end
 	return PathPackUI_DB
 end
 

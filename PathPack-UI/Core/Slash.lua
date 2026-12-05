@@ -1,7 +1,8 @@
 -- PathPack - UI: slash commands.
 --   /ppui              open the UI Profiles page of the PathPack settings window
 --   /ppui save <name>  save the current UI as a new profile (same as the page's Save button)
---   /ppui status       version, schemas, discovery, registered addons, profiles and stored size
+--   /ppui status       version, schemas, character, discovery, registered addons, profiles and size
+--   /ppui debug        raw name / realm / ruleset API results and the character key (0.2.1)
 --   /ppui help         list commands
 local _, ns = ...
 if not ns.ok then return end
@@ -13,7 +14,7 @@ local function line(text)
 end
 
 local function printStatus()
-	ns.Print(("v%s status."):format(tostring(PathPackUI.VERSION)))
+	ns.Print(("%s status."):format(ns.FormatVersion(PathPackUI.VERSION) or "dev"))
 	local db, charDB = ns:GetDB(), ns:GetCharDB()
 	if db and charDB then
 		line(("Schema: account %s, character %s (this version: %d / %d)"):format(
@@ -21,6 +22,10 @@ local function printStatus()
 	else
 		line("Schema: SavedVariables not loaded yet")
 	end
+
+	local key, keySource = ns.Character.Key()
+	line(("Character: %s (per-character key %q, %s)"):format(ns.Character.CurrentDisplay(), key,
+		keySource == "acedb" and "same as AceDB's" or "built like AceDB's; no AceDB database loaded"))
 
 	local discovery = ns.Discovery.Get()
 	local mode, detail = ns.Discovery.GetMetadataMode()
@@ -70,6 +75,9 @@ local function handleSlash(msg)
 		end
 	elseif cmd == "status" then
 		printStatus()
+	elseif cmd == "debug" then
+		ns.Print("Character and ruleset APIs on this client:")
+		for _, text in ipairs(ns.Character.DebugLines()) do line(text) end
 	elseif cmd == "save" then
 		if rest == "" then
 			ns.Print("Usage: /ppui save <profile name>")
@@ -77,10 +85,11 @@ local function handleSlash(msg)
 			save(rest)
 		end
 	else
-		ns.Print("v" .. tostring(PathPackUI.VERSION) .. " commands:")
+		ns.Print((ns.FormatVersion(PathPackUI.VERSION) or "dev") .. " commands:")
 		line("/ppui - open the UI Profiles page in the PathPack settings")
 		line("/ppui save <name> - save the current UI as a new profile (ticked addons)")
-		line("/ppui status - version, schemas, detected addons, profiles and stored size")
+		line("/ppui status - version, schemas, character, detected addons, profiles and stored size")
+		line("/ppui debug - raw realm / ruleset / name API results and the character key")
 	end
 end
 
