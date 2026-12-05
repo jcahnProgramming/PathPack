@@ -68,15 +68,37 @@ It's a plain window (nothing secure), so it opens fine in combat.
 
 - **Summary**: your level and progress with the current TTL, the average played time per level over
   your last 5 completed levels, and the smoothed XP/hour.
-- **Rows**: `45 → 46`, the played time for that level (`52m so far` while live), the average
+- **Legend chips**: Quests, Kills, Exploration, Other, Rested bonus and Dead time. Click a chip to
+  exclude that type, or click it again to include it. An excluded chip is dimmed and struck through.
+  Hover a chip for "Click to exclude/include …". Excluding a type takes it out of everything in the
+  window:
+  - each row's Played and XP/h
+  - the sparkline bars
+  - both Sources bars
+  - the summary strip, which then shows a **FILTERED** tag
+
+  Excluding an XP type removes its XP and the played time attributed to it. Excluding Rested bonus
+  removes only that part of kill XP (it has no time of its own). Excluding Dead time removes only dead
+  time, which leaves your *active* time. At least one of the four XP types must stay on; clicking the
+  last one shows "At least one XP type must stay on." A **Reset** link next to the chips (shown only
+  while something is off) includes everything again. The chips are saved account-wide.
+- While filtered, the summary's XP/hour becomes **XP / HOUR (FILTERED)**: the included XP divided by
+  the included played time over this level and the 2 before it. TTL is the XP you still need at that
+  rate. The average per level uses each level's filtered played time.
+- **Rows**: `45 › 46`, the played time for that level (`52m so far` while live), the average
   XP/hour over the level, a sparkline and a sources bar. Records that started mid-level are marked
   `(partial)`.
 - **Sparkline** ("XP over the level"): 45 bars, each one slice of the level's played time. The
   height is the XP gained in that slice, and the color is its main source: **Quests** blue,
   **Kills** orange, **Exploration** purple, **Other** gray. On the live row, the slices still to
   play (estimated from the TTL) are faint stubs.
-- **Sources**: a stacked bar with each source's share, with the **rested bonus** (part of kill XP)
-  in teal.
+- **Sources**: a stacked bar with each source's share of the XP, with the **rested bonus** (part of
+  kill XP) in teal. Under it, a thin bar shows each type's share of the level's **played time**, with
+  dead time in dark gray. Time that isn't attributed yet stays empty. Hover the Sources column for XP,
+  % of XP, time and % of time per type. Levels recorded before time tracking existed use a time
+  breakdown **estimated** from their XP timeline (see below): it works like recorded data everywhere,
+  and their Played value has a small **est.** tag. Only a level with no XP timeline at all shows "—"
+  for time.
 - Hover a row for the breakdown: XP per source (turn-ins and the biggest quest, kills and the main
   zone, rested bonus) and **detected sessions**:
   - *Grinding session*: kill XP in one zone with gaps under 3 minutes, for 10 minutes or more
@@ -86,8 +108,48 @@ It's a plain window (nothing secure), so it opens fine in combat.
   quests turned in ("+7,840 XP · 6 quests in 3m", the biggest one, and the quest share).
 
 Settings (Time To Level page, **LEVELING HISTORY**): **Track level history** (on by default, saved per
-character; off stops recording but keeps the data), **Open history**, and **Clear history for this
+character; off stops recording but keeps the data), **Dead time threshold** (a slider from 1 to 15
+minutes, default 3, saved account-wide), **Open history**, and **Clear history for this
 character**, which asks for confirmation first. History is recorded while Time To Level is enabled.
+
+How played time is attributed to XP types:
+
+- The played time between two XP events (a *gap*) goes to the type of the event that ends it. A kill
+  ends it as Kills, a quest turn-in as Quests, a discovery as Exploration, and any other XP gain as
+  Other.
+- **Dead time** instead:
+  - the whole gap, if it lasts at least the dead-time threshold;
+  - the part of a shorter gap you spent flagged AFK;
+  - the time from your last XP to logging out. A `/reload` isn't a logout: if tracking resumes within
+    60 seconds, the gap simply continues.
+- The gap still open at a level-up goes to the type of the new level's first XP event, if that comes
+  within 30 seconds; otherwise it goes to Other. On the live level, the gap since your last XP counts
+  as dead time once it reaches the threshold. Before that it's "not attributed yet".
+- Gaps are stored by length, so changing the threshold re-sorts all recorded levels at once.
+- Time before tracking started (the start of a partial record, or the live level when this feature
+  arrived) is "not attributed" while the level is live. It's never counted as any type, and filters
+  don't remove it.
+
+Levels recorded before time tracking (backfill): those levels kept no timestamp per XP event (only
+quest turn-ins have one), so their time is **estimated** from the level's XP timeline instead. The
+timeline is the per-minute XP buckets for the newest 10 levels, or the 45 bars for older ones; each is
+a *slice* of equal length.
+
+- A slice with XP: its own time goes to its XP types, in proportion to that slice's XP per type.
+- A run of empty slices is a gap as long as the run. It goes to the XP types of the slice that ends
+  it, in the same proportions, or to **dead time** if it's at least the dead-time threshold. It's
+  stored by length like a recorded gap, so the threshold slider re-sorts estimated levels too.
+- The empty run after the last XP slice (until the level-up or logout) is dead time.
+- For a partial level whose start was moved back to the level's real start, the empty run before the
+  first XP slice is time before recording began: not attributed.
+- AFK isn't known for these levels. The estimate is accurate to about one slice (1 minute for buckets,
+  1/45 of the level for bars), so a gap close to the threshold may land on either side of it.
+- A level that was live when time tracking arrived keeps its recorded time from then on; only the time
+  before it is estimated. The estimate is computed once, the first time the level is shown after it
+  closed, and saved with the level. Recorded time data is never replaced by an estimate.
+- Estimated levels have an **est.** tag under Played, and the Sources tooltip says "Time breakdown
+  estimated from the level's XP timeline (±1 slice)". `/pathpack status` counts exact, estimated and
+  missing breakdowns.
 
 How XP is attributed:
 
@@ -220,7 +282,7 @@ LibSharedMedia, otherwise the normal game font. `/pathpack status` shows which o
 ### Windows
 
 One row per PathPack window: Settings, Time To Level, TTL History, Group Buffs menu, Group Buffs
-timers (and Debug log in dev builds).
+timers and Debug log.
 
 | Column | What it does |
 | --- | --- |
@@ -239,10 +301,27 @@ Positions, locks and tooltip settings are saved per character.
 | `/pathpack buffs`, `/pp buffs` | Open or close the group buff menu |
 | `/pathpack status` | Show every module and feature (enabled or disabled) with debug details |
 | `/pathpack reload`, `/rl` | Reload the UI |
-| `/pathpack debug` | Turn debug messages on or off (on by default in 0.x) |
+| `/pathpack debug`, `/pathpack log` | Open the debug log. `/pathpack debug <source>` opens it filtered (e.g. `/pathpack debug PathPack - UI`) |
 | `/pathpack help` | List the commands |
 
 `/pp` and `/rl` are only registered if no other addon already uses them. `/pathpack` always works.
+
+## Debug log
+
+All debug output from PathPack and the PathPack addons goes into one in-memory log, never to chat.
+Open it with `/pathpack debug` or the **Copy debug log** button in the settings footer. Chat shows at
+most one line per session: "PathPack: debug log updated — /pathpack debug".
+
+- The window is movable, resizable (bottom-right corner) and scrollable, and Escape closes it. The
+  text is plain and read-only, so Ctrl+A / Ctrl+C work. **Select all** highlights everything (then
+  press Ctrl+C), and **Clear** empties the log (only the selected source while filtered). The
+  **Source** menu filters to All, PathPack, PathPack - UI or any other source that has logged.
+- Every copy starts with a header: PathPack and PathPack addon versions, `API_VERSION`, PathPack data
+  versions, `WOW_PROJECT_ID`, client build, date and time, and the character ("Path Vexley · PvE
+  ruleset" on WoW Forever). PathPack addons add their own lines, e.g. schema versions.
+- What it holds: `PathPack:Debug` and diagnosis lines, every line PathPack prints to chat, and every
+  error PathPack catches (with its stack; the error still reaches BugSack / the error popup).
+- The newest 2000 lines are kept, in memory only: they're gone after a reload and never saved.
 
 ## Building a class pack
 
@@ -346,7 +425,10 @@ How features are run:
 - Errors inside `OnEnable` / `OnDisable` go to the normal Lua error handler and don't affect other features.
 
 Other helpers on `PathPack`: `IsFeatureEnabled`, `SetFeatureEnabled`, `IsFeatureActive`,
-`IsModuleAvailable`, `OpenSettings`, `Print(msg, moduleId)`, `Debug(msg, moduleId)`,
+`IsModuleAvailable`, `OpenSettings`, `Print(msg, moduleId)`, `Debug(msg, moduleId)` (writes to
+the debug log; source "PathPack" for the core, "PathPack - <moduleId>" for a pack),
+`DebugLog(source, text)`, `OpenDebugLog([source])` and `AddDebugLogHeader(source, fn)` (unreleased,
+additive: see Debug log above; `fn()` returns lines for the copy header),
 `IsSecret(value)` (secret-value check, safe on clients without the API), and
 `SafeRegisterEvent(frame, event [, unit])` (won't error on event names this client lacks),
 `SafeCall(fn, ...)` and `Protect(fn)` (run handlers so errors go to the default error handler
@@ -446,7 +528,7 @@ The panel has a `panel.background` fill and a 1px `panel.border` edge, re-applie
 changes. Left-drag moves it, it is clamped to the screen, and the position is saved per
 character. `PathPack.Panel.ApplyFont(fontString, token, sizeDelta)` applies a font token with a
 safe fallback. The settings window, the Time To Level window, the buff menu, the timer window and
-the dev log all use it.
+the debug log all use it.
 
 Since 0.4.0:
 
@@ -506,6 +588,7 @@ active preset (`Theme:SetPreset`), and the defaults (the Dark preset).
 | `xp.exploration` | color | #b07cf0: exploration XP |
 | `xp.other` | color | #8c8c8c: other XP |
 | `xp.rested` | color | #6ad0c8: rested bonus |
+| `xp.dead` | color | #5c5c5c: dead time (TTL History time bar, unreleased) |
 | `danger` | color | #e05a5a: destructive actions (Clear, confirm strip border) |
 | `danger.soft` | color | the same red at 16% opacity: confirm strip background |
 
@@ -554,14 +637,14 @@ General features live in `PathPack/Features/`, one file per feature, listed in `
 the Core files. They register with the core's own module:
 `PathPack:RegisterFeature("General", { ... })`. Window state (position, lock, tooltips) is stored in
 `PathPackCharDB.frames[key]` (`settings`, `timeToLevel`, `ttlHistory`, `groupBuffsMenu`,
-`groupBuffsTimers`, `devLog`).
+`groupBuffsTimers`, `debugLog` (also its size: `w`, `h`)).
 
 ## Saved variables
 
 | Variable | Scope | Holds |
 | --- | --- | --- |
-| `PathPackCharDB` | per character | feature on/off, feature options, window positions/locks/tooltips, debug flag, and (0.5.0) the Time To Level data below |
-| `PathPackDB` | account-wide (0.4.0) | theme preset, minimap button (`hide`, `lock`, `minimapPos`), features with `storage = "account"`, settings window absolute background opacity (`settingsOpacity`, 0–100 percent, 100 = fully solid; unreleased) |
+| `PathPackCharDB` | per character | feature on/off, feature options, window positions/locks/tooltips, and (0.5.0) the Time To Level data below |
+| `PathPackDB` | account-wide (0.4.0) | theme preset, minimap button (`hide`, `lock`, `minimapPos`), features with `storage = "account"`, settings window absolute background opacity (`settingsOpacity`, 0–100 percent, 100 = fully solid; unreleased), TTL History filter chips and dead-time threshold (`ttlHistory = { exclude, deadMinutes }`; unreleased) |
 
 Time To Level data in `PathPackCharDB` (0.5.0):
 
@@ -569,7 +652,7 @@ Time To Level data in `PathPackCharDB` (0.5.0):
 | --- | --- |
 | `played` | `{ total, wall, synced }`: the played-time clock at the last save, so the clock keeps running from it until the server answers |
 | `ttlRate` | the XP/hour state: `acc`, `accTime`, `trackStart` (played seconds), `norm`, `rate`, `gains`, `levelUps`, `level`, `savedPlayed`, `savedWall` |
-| `ttlHistory` | `{ version, records }`, one record per level (at most 70): `level`, `startPlayed`/`endPlayed` (played seconds), `startWall`/`endWall`, `xpToLevel`, `partial`, `startXP`, `totals` (quests, kills, exploration, other), `restedBonus`, `quests` (count, biggest, up to 200 turn-ins with name, XP and time), `kills` (count, XP per zone), `buckets` (XP per source per played minute), detected `sessions`. Records older than the newest 10 keep 45 pre-binned bars instead of per-minute buckets. |
+| `ttlHistory` | `{ version, records }`, one record per level (at most 70): `level`, `startPlayed`/`endPlayed` (played seconds), `startWall`/`endWall`, `xpToLevel`, `partial`, `startXP`, `totals` (quests, kills, exploration, other), `restedBonus`, `quests` (count, biggest, up to 200 turn-ins with name, XP and time), `kills` (count, XP per zone), `buckets` (XP per source per played minute), detected `sessions`. Records older than the newest 10 keep 45 pre-binned bars instead of per-minute buckets. Version 2 (unreleased) adds `time`: played seconds per XP type, binned by gap length in minutes (`bins`, `afkBins`), plus `logout` (dead time at logout), `cur` (last XP event), `from` (when time tracking began) and `pending` (the gap open at the level-up). Records from version 1 have no `time`; once closed they get `timeEst` (the backfill estimate, same `bins` / `logout` shape, plus `v` and `span`; `{ v, none = true }` when there's nothing to estimate from) and `estimated = true`. |
 | `options.General.timeToLevel.trackHistory` | the "Track level history" switch (`false` = off) |
 
 A busy level takes a few KB; `/pathpack status` shows an estimate.

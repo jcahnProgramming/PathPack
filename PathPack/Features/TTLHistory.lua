@@ -2,7 +2,7 @@
 -- Level is enabled and its "Track level history" switch is on (default on, saved per character).
 -- The window is Features/TTLHistoryWindow.lua.
 --
--- PathPackCharDB.ttlHistory = { version = 1, records = { oldest ... newest } }, one record per level:
+-- PathPackCharDB.ttlHistory = { version = 2, records = { oldest ... newest } }, one record per level:
 --   level, xpToLevel (UnitXPMax at that level)
 --   startPlayed, endPlayed (played seconds; endPlayed is nil while the level is live)
 --   startWall, endWall (time())
@@ -19,7 +19,37 @@
 --     by 45 pre-binned bars (bars, barSpan).
 --   runs (finished grinding runs), run (the current one), sessions (detected when the level closes)
 --   curXP, lastClaim: bookkeeping
+--   time (version 2): played-time attribution, see "Time attribution" below. Records saved before
+--     version 2 have no `time`.
+--   timeEst, estimated = true: time attribution estimated from buckets / bars for a level (or the start
+--     of one) recorded without time data; see "Backfill" below. The window shows "—" for the time
+--     breakdown only of a record with neither `time` nor any XP timeline.
 -- At most 70 records are kept (oldest dropped first).
+--
+-- Version 2 (unreleased) adds record.time. The migration bumps the version; records closed before it
+-- keep no time data, and the live record starts attributing time from the moment tracking resumes
+-- (time.from), so the time before that counts as "not attributed". Once closed, both get an estimated
+-- breakdown from their XP timeline (record.timeEst), computed lazily; no version bump is needed.
+--
+-- Time attribution (version 2): how the level's PLAYED time is split by XP type
+--   The played time between two consecutive XP events (a gap) goes to the type of the event that ends
+--   it: a kill ends a gap as Kills, a quest turn-in as Quests, a discovery as Exploration, and an XP
+--   gain nothing else claimed (settled into Other) as Other.
+--   Dead time instead of that type:
+--     * the whole gap, when it lasts at least the dead-time threshold (default 3 minutes, 1-15, set in
+--       Settings > Time To Level, saved account-wide);
+--     * the part of a shorter gap spent flagged AFK (PLAYER_FLAGS_CHANGED / UnitIsAFK);
+--     * the time from the last XP event to logging out (PLAYER_LOGOUT, or Time To Level / tracking
+--       being switched off). A /reload looks like a logout, so when tracking resumes within 60 real
+--       seconds the gap simply continues instead.
+--   Gaps are stored by type and by length in whole minutes (time.bins[type][minutes + 1] = seconds,
+--   16+ minutes in one bin; time.afkBins the same for the AFK part), so a new threshold applies to the
+--   whole history at once. time.logout = seconds counted as dead at logout. time.cur = played time of
+--   the last XP event (the open gap's start; nil while logged out). The gap still open at a level-up is
+--   kept as time.pending and goes to the type of the new level's first XP event (within 30 played
+--   seconds; otherwise Other). The live level's open gap counts as Dead time once it's longer than the
+--   threshold; before that it isn't attributed yet. Time before tracking started (a partial record, or
+--   one migrated from version 1) is "not attributed".
 --
 -- Attribution (locale-safe: Blizzard's global format strings are turned into patterns)
 --   Kills:       CHAT_MSG_COMBAT_XP_GAIN with a COMBATLOG_XPGAIN_* format that names a mob. XP and the
@@ -60,6 +90,10 @@ local SETTLE_DELAY = 1.5     -- seconds after the first unsettled XP event
 local REBALANCE_WINDOW = 30  -- played seconds after a level-up in which claims may move across it
 local QUEST_PAIR_WINDOW = 3  -- seconds to pair an unnamed XP line with a 0-XP quest turn-in
 local TITLE_WINDOW = 15      -- seconds a QUEST_COMPLETE title stays usable
+local HISTORY_VERSION = 2
+local DEAD_BINS = 16         -- gap-length bins in whole minutes; the last one is 16+ minutes
+local DEAD_DEFAULT, DEAD_MIN, DEAD_MAX = 3, 1, 15 -- dead-time threshold, minutes
+local RELOAD_WINDOW = 60     -- real seconds: tracking resuming this soon after a logout was a /reload
 
 local SOURCES = { "quests", "kills", "exploration", "other" }
 local SLOT = { quests = 1, kills = 2, exploration = 3, other = 4, rested = 5 }
@@ -72,6 +106,7 @@ ns.TTLHistory = H
 H.BARS = BARS
 H.SOURCES = SOURCES
 H.SLOT = SLOT
+H.DEAD_MIN, H.DEAD_MAX, H.DEAD_DEFAULT = DEAD_MIN, DEAD_MAX, DEAD_DEFAULT
 
 local eventFrame = CreateFrame("Frame")
 local active = false
@@ -83,6 +118,9 @@ local lastUnnamed          -- { xp, at } unnamed XP chat line not yet matched to
 local lastQuest            -- { xp, at } turn-in with a readable xpReward, not yet matched to a line
 local pendingQuest         -- { record, entry, at } turn-in with no readable xpReward
 local settlePending = false
+local claimedSinceSettle = false -- a kill / quest / exploration claim since the last settle
+local lastXPAt                   -- played time of the last PLAYER_XP_UPDATE
+local afkSince                   -- played time the AFK flag went on (nil when not AFK)
 
 local counters = {
 	kills = 0, killXP = 0, rested = 0,
@@ -112,10 +150,15 @@ local function historyDB()
 	if not ns.dbLoaded or type(PathPackCharDB) ~= "table" then return nil end
 	local h = PathPackCharDB.ttlHistory
 	if type(h) ~= "table" then
-		h = { version = 1, records = {} }
+		h = { version = HISTORY_VERSION, records = {} }
 		PathPackCharDB.ttlHistory = h
 	end
 	if type(h.records) ~= "table" then h.records = {} end
+	if (tonumber(h.version) or 1) < 2 then
+		-- 1 -> 2: record.time (time attribution). Nothing to convert: older records keep no time data,
+		-- and the live record gets an empty `time` when tracking resumes (ensureTime).
+		h.version = 2
+	end
 	return h
 end
 
@@ -308,6 +351,7 @@ local function newRecord(level, startPlayed, startXP, partial)
 		quests = { count = 0, list = {} },
 		kills = { count = 0, zones = {} },
 		buckets = {}, runs = {},
+		time = { bins = {}, afkBins = {}, logout = 0, cur = startPlayed, from = startPlayed, afk = 0 },
 	}
 end
 
@@ -358,10 +402,414 @@ local function applyOther(r, real, played)
 	end
 	r.totals.other = other
 	counters.otherXP = counters.otherXP + delta
+	return delta
+end
+
+---------------------------------------------------------------------------
+-- Time attribution (see the header)
+---------------------------------------------------------------------------
+-- A record saved before version 2 (or the live one after the migration) gets an empty time table.
+local function ensureTime(r, played)
+	if type(r.time) ~= "table" then
+		r.time = { bins = {}, afkBins = {}, logout = 0, cur = nil, from = played, afk = 0 }
+	end
+	local t = r.time
+	t.bins = type(t.bins) == "table" and t.bins or {}
+	t.afkBins = type(t.afkBins) == "table" and t.afkBins or {}
+	t.logout = tonumber(t.logout) or 0
+	t.afk = tonumber(t.afk) or 0
+	return t
+end
+
+-- AFK seconds inside the open gap up to `played` (only meaningful for the live record).
+local function gapAFK(t, played)
+	local afk = t.afk or 0
+	if afkSince and t.cur then afk = afk + max(0, played - max(afkSince, t.cur)) end
+	return afk
+end
+
+-- Adds a finished gap of `len` seconds (`afk` of it AFK) to `source`.
+local function addGap(t, source, len, afk)
+	if len <= 0 then return end
+	afk = min(len, max(0, afk or 0))
+	local bin = min(DEAD_BINS, floor(len / 60)) + 1
+	local bins = t.bins[source] or {}
+	t.bins[source] = bins
+	bins[bin] = (bins[bin] or 0) + (len - afk)
+	if afk > 0 then
+		local a = t.afkBins[source] or {}
+		t.afkBins[source] = a
+		a[bin] = (a[bin] or 0) + afk
+	end
+end
+
+-- The previous level's last gap (open at the level-up) goes to the first XP type of this level, or
+-- to Other once REBALANCE_WINDOW has passed. source nil = only resolve when it has expired.
+local function resolvePending(source, played)
+	local records = H.GetRecords()
+	local prev = records[#records - 1]
+	local p = prev and type(prev.time) == "table" and prev.time.pending
+	if not p then return end
+	local expired = played - (prev.endPlayed or played) > REBALANCE_WINDOW
+	if not source and not expired then return end
+	addGap(prev.time, expired and "other" or source, p.len or 0, p.afk)
+	prev.time.pending = nil
+end
+
+-- Closes the live record's open gap at `played` and attributes it to `source`.
+local function attributeGap(r, source, played)
+	if r ~= liveRecord() then return end
+	local t = ensureTime(r, played)
+	resolvePending(source, played)
+	if not t.cur then
+		t.cur, t.afk = played, 0
+		return
+	end
+	local len = played - t.cur
+	if len <= 0 then return end
+	addGap(t, source, len, gapAFK(t, played))
+	t.cur, t.afk = played, 0
+end
+
+-- Logout (or tracking stopped): the open gap is dead time. Kept in time.brk so a /reload can undo it.
+local function breakSession(r, played)
+	local t = r and type(r.time) == "table" and r.time
+	if not (t and t.cur) then return end
+	local len = max(0, played - t.cur)
+	t.logout = (t.logout or 0) + len
+	t.brk = { cur = t.cur, afk = gapAFK(t, played), len = len, wall = time(), at = played }
+	t.cur, t.afk = nil, 0
+end
+
+-- Tracking (re)starts on the live record: continue the gap after a /reload, else start a new one.
+local function resumeSession(r, played)
+	local t = ensureTime(r, played)
+	if t.cur then return end
+	local brk = t.brk
+	t.brk = nil
+	if type(brk) == "table" and time() - (brk.wall or 0) <= RELOAD_WINDOW and played >= (brk.at or played) then
+		t.logout = max(0, (t.logout or 0) - (brk.len or 0))
+		t.cur, t.afk = brk.cur, brk.afk or 0
+	else
+		t.cur, t.afk = played, 0
+	end
+end
+
+local function readAFK()
+	if type(UnitIsAFK) ~= "function" then return nil end
+	local ok, afk = pcall(UnitIsAFK, "player")
+	if not ok or IsSecret(afk) then return nil end
+	return afk and true or false
+end
+
+local function updateAFK()
+	local afk = readAFK()
+	if afk == nil then return end
+	local played = playedNow()
+	if afk and not afkSince then
+		afkSince = played
+	elseif not afk and afkSince then
+		local r = liveRecord()
+		local t = r and type(r.time) == "table" and r.time
+		if t and t.cur then t.afk = (t.afk or 0) + max(0, played - max(afkSince, t.cur)) end
+		afkSince = nil
+	end
+end
+
+---------------------------------------------------------------------------
+-- Backfill: estimated time attribution for levels recorded without (complete) time data
+---------------------------------------------------------------------------
+-- Records closed before version 2 have no record.time, and the record that was live during the
+-- migration has time data only from time.from on. Neither kept a timestamp per XP event (only quest
+-- turn-ins have one, capped at 200 per level; kills, discoveries and Other have none), so the live rule
+-- can't be replayed exactly. The attribution is estimated from the level's XP timeline instead: the
+-- per-minute buckets (the newest 10 levels) or the 45 compacted bars (older ones), read as equal
+-- "slices" (60 s, or barSpan / 45):
+--   * A slice with XP: its own time goes to its XP types in proportion to that slice's XP per type.
+--     It's stored as a gap under one minute, so it's never dead time.
+--   * A run of empty slices is a gap of (run length x slice length). It's split in proportion to the
+--     XP per type of the slice that ends it, and stored in the same length bins as recorded gaps
+--     (bins[type][minutes + 1]). So the dead-time threshold applies to it as to recorded data: a run
+--     at least as long as the threshold is Dead time, a shorter one goes to the next XP type, and the
+--     threshold slider re-sorts estimated levels too.
+--   * The empty run after the last XP slice (last XP to the level-up, or to logout for a level closed
+--     without seeing the level-up) is Dead time (logout).
+--   * The empty run before the first XP slice of a partial record whose start was moved back to the
+--     level's real start (levelStartKnown) is time before recording began: not attributed.
+-- AFK isn't known for these levels. Accuracy: about one slice (1 minute for buckets, a 45th of the
+-- level for bars), both for where a gap starts and ends and for its length against the threshold.
+-- A record with exact data from time.from gets an estimate for [startPlayed, time.from) only. The
+-- estimate is computed once, the first time it's needed (not before the record has been closed for
+-- REBALANCE_WINDOW, when its XP can still move), and cached in record.timeEst with
+-- record.estimated = true. record.time (exact data) is never changed. A record with no XP slice in
+-- that span caches { v, none = true } and keeps no time breakdown.
+local EST_VERSION = 1
+local EST_MIN_UNTRACKED = 30 -- played seconds: a shorter untracked start isn't worth estimating
+
+-- The XP timeline over [0, span) as equal slices: list of { len, quests, kills, exploration, other }.
+-- prefix = only part of the record (drop data past span); else clamp late buckets into the last slice.
+local function timeline(r, span, prefix)
+	local slices = {}
+	if type(r.bars) == "table" then
+		local full = tonumber(r.barSpan) or 0
+		if full <= 0 then full = max(1, (r.endPlayed or r.startPlayed) - r.startPlayed) end
+		local w = full / BARS
+		for i = 1, BARS do
+			local t0 = (i - 1) * w
+			if t0 >= span then break end
+			local b = r.bars[i] or {}
+			slices[#slices + 1] = { min(w, span - t0), b[1] or 0, b[2] or 0, b[3] or 0, b[4] or 0 }
+		end
+		-- Bars cover barSpan; any played time past it (never more than rounding) is one more empty slice.
+		local covered = min(span, full)
+		if not prefix and span - covered >= 1 then slices[#slices + 1] = { span - covered, 0, 0, 0, 0 } end
+	elseif type(r.buckets) == "table" and next(r.buckets) ~= nil then
+		local n = math.ceil(span / 60)
+		for i = 1, n do slices[i] = { min(60, span - (i - 1) * 60), 0, 0, 0, 0 } end
+		for minute, b in pairs(r.buckets) do
+			minute = tonumber(minute)
+			if minute and minute >= 0 and type(b) == "table" then
+				if minute >= n and not prefix then minute = n - 1 end
+				local s = slices[floor(minute) + 1]
+				if s then for k = 1, 4 do s[k + 1] = s[k + 1] + (tonumber(b[k]) or 0) end end
+			end
+		end
+	end
+	return slices
+end
+
+local function addEstimated(t, source, gapLen, secs)
+	if secs <= 0 then return end
+	local bin = min(DEAD_BINS, floor(gapLen / 60)) + 1
+	local bins = t.bins[source] or {}
+	t.bins[source] = bins
+	bins[bin] = (bins[bin] or 0) + secs
+end
+
+-- Estimated time data for [0, span) of the record (the method above), or nil without any XP slice.
+local function buildEstimate(r, span, prefix)
+	local t = { v = EST_VERSION, bins = {}, afkBins = {}, logout = 0, span = span }
+	local leadingUntracked = r.partial and r.levelStartKnown
+	local run, seen = 0, false
+	for _, s in ipairs(timeline(r, span, prefix)) do
+		local total = s[2] + s[3] + s[4] + s[5]
+		if total <= 0 then
+			run = run + s[1]
+		else
+			local gap = (seen or not leadingUntracked) and run or 0
+			for k, source in ipairs(SOURCES) do
+				local share = s[k + 1] / total
+				if share > 0 then
+					addEstimated(t, source, gap, gap * share) -- the run of empty slices this slice ends
+					addEstimated(t, source, 0, s[1] * share)  -- the slice's own time
+				end
+			end
+			run, seen = 0, true
+		end
+	end
+	if not seen then return nil end
+	t.logout = run
+	return t
+end
+
+-- The record's cached estimate, computing it the first time (see above). nil = none (exact data
+-- covers the whole level, the level is still live or just closed, or there's no XP timeline).
+local function estimateFor(r)
+	local e = r.timeEst
+	if type(e) == "table" and e.v == EST_VERSION then
+		if e.none then return nil end
+		return e
+	end
+	if not r.endPlayed or type(r.startPlayed) ~= "number" then return nil end
+	if playedNow() - r.endPlayed <= REBALANCE_WINDOW then return nil end -- its XP may still move
+	local span, prefix = r.endPlayed - r.startPlayed, false
+	local exact = type(r.time) == "table" and r.time or nil
+	if exact then
+		local from = tonumber(exact.from)
+		if not from or from - r.startPlayed < EST_MIN_UNTRACKED then return nil end -- exact throughout
+		span, prefix = min(from, r.endPlayed) - r.startPlayed, true
+	end
+	if span < 1 then return nil end
+	local est = buildEstimate(r, span, prefix)
+	if est then
+		r.timeEst, r.estimated = est, true
+	else
+		r.timeEst, r.estimated = { v = EST_VERSION, none = true }, nil
+	end
+	return est
+end
+H.EstimateFor = estimateFor
+
+---------------------------------------------------------------------------
+-- Filter (account-wide): XP types / dead time hidden in the window, and the dead-time threshold
+---------------------------------------------------------------------------
+-- PathPackDB.ttlHistory = { exclude = { [kind] = true }, deadMinutes = 1..15 }
+--   kind: "quests", "kills", "exploration", "other" (XP types; at least one stays on),
+--         "rested" (the rested bonus part of kill XP), "dead" (dead time).
+H.XP_TYPES = { "quests", "kills", "exploration", "other" }
+H.FILTER_KINDS = { "quests", "kills", "exploration", "other", "rested", "dead" }
+local XP_TYPE = { quests = true, kills = true, exploration = true, other = true }
+local FILTER_KIND = { quests = true, kills = true, exploration = true, other = true, rested = true, dead = true }
+
+local function filterDB()
+	local db = ns:GetAccountDB()
+	if not db then return nil end
+	if type(db.ttlHistory) ~= "table" then db.ttlHistory = {} end
+	local f = db.ttlHistory
+	if type(f.exclude) ~= "table" then f.exclude = {} end
+	return f
+end
+
+function H.IsExcluded(kind)
+	local f = filterDB()
+	return f ~= nil and f.exclude[kind] == true
+end
+
+-- True when any chip is off (the window's numbers aren't raw).
+function H.IsFiltered()
+	for _, kind in ipairs(H.FILTER_KINDS) do
+		if H.IsExcluded(kind) then return true end
+	end
+	return false
+end
+
+-- True when the filter changes any played time (an XP type or dead time is off; rested doesn't).
+function H.IsTimeFiltered()
+	for _, kind in ipairs(H.FILTER_KINDS) do
+		if kind ~= "rested" and H.IsExcluded(kind) then return true end
+	end
+	return false
+end
+
+-- H.CanExclude(kind) -> false for the last XP type still on.
+function H.CanExclude(kind)
+	if not XP_TYPE[kind] then return true end
+	for _, other in ipairs(H.XP_TYPES) do
+		if other ~= kind and not H.IsExcluded(other) then return true end
+	end
+	return false
+end
+
+-- H.SetExcluded(kind, excluded) -> true, or false when it would turn off the last XP type.
+function H.SetExcluded(kind, excluded)
+	local f = filterDB()
+	if not (f and FILTER_KIND[kind]) then return false end
+	if excluded and not H.CanExclude(kind) then return false end
+	f.exclude[kind] = excluded and true or nil
+	notify(false)
+	return true
+end
+
+function H.ResetFilter()
+	local f = filterDB()
+	if not f then return end
+	f.exclude = {}
+	notify(false)
+end
+
+function H.GetDeadMinutes()
+	local f = filterDB()
+	local v = f and tonumber(f.deadMinutes)
+	if not v then return DEAD_DEFAULT end
+	return max(DEAD_MIN, min(DEAD_MAX, floor(v + 0.5)))
+end
+
+function H.SetDeadMinutes(minutes)
+	local f = filterDB()
+	if not f then return end
+	minutes = max(DEAD_MIN, min(DEAD_MAX, floor((tonumber(minutes) or DEAD_DEFAULT) + 0.5)))
+	f.deadMinutes = minutes ~= DEAD_DEFAULT and minutes or nil
+	notify(false)
+end
+
+-- H.TimeBreakdown(record [, now]) -> nil when the record has no time data (saved before version 2
+-- with no XP timeline to estimate from), else
+-- { quests, kills, exploration, other, dead, open, untracked, duration, estimated } in played seconds.
+--   open: the live level's current gap, not attributed yet (shorter than the threshold)
+--   untracked: played time with no attribution (before tracking started)
+--   estimated: true when some or all of it comes from the backfill estimate (record.timeEst)
+function H.TimeBreakdown(r, now)
+	local exact = type(r.time) == "table" and r.time or nil
+	local est = estimateFor(r)
+	if not (exact or est) then return nil end
+	now = now or playedNow()
+	local limit = H.GetDeadMinutes()
+	local out = { quests = 0, kills = 0, exploration = 0, other = 0, dead = 0, open = 0, estimated = est ~= nil }
+	for _, t in ipairs({ exact or false, est or false }) do
+		if t then
+			out.dead = out.dead + (tonumber(t.logout) or 0)
+			for _, source in ipairs(SOURCES) do
+				for bin, secs in pairs(type(t.bins) == "table" and t.bins[source] or {}) do
+					if bin - 1 >= limit then out.dead = out.dead + secs else out[source] = out[source] + secs end
+				end
+				for _, secs in pairs(type(t.afkBins) == "table" and t.afkBins[source] or {}) do out.dead = out.dead + secs end
+			end
+		end
+	end
+	local t = exact or {}
+	local p = t.pending
+	if type(p) == "table" then
+		local len, afk = p.len or 0, min(p.len or 0, p.afk or 0)
+		if floor(len / 60) >= limit then
+			out.dead = out.dead + len
+		else
+			out.other, out.dead = out.other + len - afk, out.dead + afk
+		end
+	end
+	if exact and not r.endPlayed and t.cur then
+		local len = max(0, now - t.cur)
+		local afk = min(len, gapAFK(t, now))
+		if floor(len / 60) >= limit then
+			out.dead = out.dead + len
+		else
+			out.dead, out.open = out.dead + afk, len - afk
+		end
+	end
+	out.duration = max(0, (r.endPlayed or now) - r.startPlayed)
+	local known = out.quests + out.kills + out.exploration + out.other + out.dead + out.open
+	out.untracked = max(0, out.duration - known)
+	return out
+end
+
+-- H.Filtered(record [, now]) -> the record's numbers after the filter:
+--   { xp = { quests, kills, exploration, other, rested }, xpTotal, excludedXP,
+--     time = TimeBreakdown or nil, excludedTime, duration (played minus excluded time),
+--     rawDuration, timeKnown = record has time data (exact or estimated), estimated }
+-- Kill XP includes its rested bonus; "rested" off removes the bonus from Kills. Kills off removes both.
+function H.Filtered(r, now)
+	now = now or playedNow()
+	local ex = {}
+	for _, kind in ipairs(H.FILTER_KINDS) do ex[kind] = H.IsExcluded(kind) end
+	local totals = r.totals or {}
+	local rested = min(r.restedBonus or 0, totals.kills or 0)
+	local xp = {
+		quests = ex.quests and 0 or (totals.quests or 0),
+		kills = ex.kills and 0 or ((totals.kills or 0) - (ex.rested and rested or 0)),
+		exploration = ex.exploration and 0 or (totals.exploration or 0),
+		other = ex.other and 0 or (totals.other or 0),
+		rested = (ex.kills or ex.rested) and 0 or rested,
+	}
+	local xpTotal = xp.quests + xp.kills + xp.exploration + xp.other
+	local rawDuration = max(0, (r.endPlayed or now) - r.startPlayed)
+	local tb = H.TimeBreakdown(r, now)
+	local excludedTime = 0
+	if tb then
+		for _, source in ipairs(SOURCES) do
+			if ex[source] then excludedTime = excludedTime + tb[source] end
+		end
+		if ex.dead then excludedTime = excludedTime + tb.dead end
+	end
+	return {
+		xp = xp, xpTotal = xpTotal, excludedXP = max(0, H.TotalOf(r) - xpTotal),
+		time = tb, timeKnown = tb ~= nil, estimated = tb ~= nil and tb.estimated or false, excludedTime = excludedTime,
+		duration = max(0, rawDuration - excludedTime), rawDuration = rawDuration,
+	}
 end
 
 local function claim(r, source, xp, played, rested)
 	if xp <= 0 then return end
+	attributeGap(r, source, played)
+	claimedSinceSettle = true
 	r.totals[source] = r.totals[source] + xp
 	local b, minute = bucketAt(r, played)
 	if b then b[SLOT[source]] = b[SLOT[source]] + xp end
@@ -442,6 +890,14 @@ local function closeRecord(r, endPlayed, gap, nextRecord)
 		real = max((r.curXP or 0) - (r.startXP or 0), claimsOf(r) + r.totals.other)
 	end
 	applyOther(r, real, endPlayed - 0.5)
+	-- The gap still open at the level-up waits for the new level's first XP type (see the header).
+	local t = type(r.time) == "table" and r.time
+	if t then
+		if t.cur and not gap and endPlayed > t.cur then
+			t.pending = { len = endPlayed - t.cur, afk = gapAFK(t, endPlayed) }
+		end
+		t.cur, t.afk, t.brk = nil, 0, nil
+	end
 	r.endPlayed = endPlayed
 	r.endWall = time()
 	if gap then r.gap = true end
@@ -566,7 +1022,13 @@ local function settle()
 	r.curXP = xp
 	counters.settles = counters.settles + 1
 	rebalance(r)
-	applyOther(r, max(0, xp - (r.startXP or 0)), playedNow())
+	local now = playedNow()
+	local delta = applyOther(r, max(0, xp - (r.startXP or 0)), now)
+	if delta and delta > 0 and not claimedSinceSettle then
+		attributeGap(r, "other", min(now, lastXPAt or now))
+	end
+	claimedSinceSettle = false
+	resolvePending(nil, now)
 	r.unsettled = 0
 	notify(false)
 end
@@ -730,6 +1192,7 @@ local function syncWithCurrent()
 		openRecord(level, played, xp, true, maxXP)
 	else
 		r.xpToLevel = maxXP
+		resumeSession(r, played)
 	end
 	idleReason = nil
 	scheduleSettle()
@@ -759,16 +1222,23 @@ eventFrame:SetScript("OnEvent", ns.Protect(function(_, event, ...)
 	elseif event == "PLAYER_XP_UPDATE" then
 		local unit = ...
 		if unit and unit ~= "player" then return end
+		lastXPAt = playedNow()
 		if not liveRecord() then syncWithCurrent() end
 		scheduleSettle()
 	elseif event == "PLAYER_LEVEL_UP" then
 		onLevelUp(...)
 		scheduleSettle()
+	elseif event == "PLAYER_FLAGS_CHANGED" then
+		local unit = ...
+		if unit and unit ~= "player" then return end
+		updateAFK()
+	elseif event == "PLAYER_LOGOUT" then
+		breakSession(liveRecord(), playedNow())
 	end
 end))
 
 local EVENTS = { "CHAT_MSG_COMBAT_XP_GAIN", "CHAT_MSG_SYSTEM", "QUEST_TURNED_IN", "QUEST_COMPLETE",
-	"PLAYER_XP_UPDATE", "PLAYER_LEVEL_UP" }
+	"PLAYER_XP_UPDATE", "PLAYER_LEVEL_UP", "PLAYER_FLAGS_CHANGED", "PLAYER_LOGOUT" }
 
 ---------------------------------------------------------------------------
 -- Played clock
@@ -778,6 +1248,16 @@ local function shiftRecord(r, delta)
 	for _, q in ipairs(r.quests.list) do q.t = q.t + delta end
 	for _, run in ipairs(r.runs) do run.s, run.l = run.s + delta, run.l + delta end
 	if r.run then r.run.s, r.run.l = r.run.s + delta, r.run.l + delta end
+	local t = type(r.time) == "table" and r.time
+	if t then
+		if t.cur then t.cur = t.cur + delta end
+		if t.from then t.from = t.from + delta end
+		if type(t.brk) == "table" then
+			t.brk.cur, t.brk.at = (t.brk.cur or 0) + delta, (t.brk.at or 0) + delta
+		end
+	end
+	if afkSince then afkSince = afkSince + delta end
+	if lastXPAt then lastXPAt = lastXPAt + delta end
 end
 
 Played.OnRebase(function(delta)
@@ -830,6 +1310,7 @@ function H.Start()
 	active = true
 	buildPatterns()
 	for _, event in ipairs(EVENTS) do PathPack.SafeRegisterEvent(eventFrame, event) end
+	afkSince = readAFK() and playedNow() or nil
 	syncWithCurrent()
 	enforceLimits()
 end
@@ -837,9 +1318,11 @@ end
 function H.Stop(reason)
 	if active then
 		settle()
+		breakSession(liveRecord(), playedNow())
 		active = false
 		eventFrame:UnregisterAllEvents()
 	end
+	afkSince = nil
 	idleReason = reason or (not H.IsTracking() and "\"Track level history\" is off") or "Time To Level is off"
 	pendingQuest, lastUnnamed, lastQuest = nil, nil, nil
 	notify(true)
@@ -855,7 +1338,7 @@ end
 function H.Clear()
 	if not ns.dbLoaded or type(PathPackCharDB) ~= "table" then return end
 	local n = #H.GetRecords()
-	PathPackCharDB.ttlHistory = { version = 1, records = {} }
+	PathPackCharDB.ttlHistory = { version = HISTORY_VERSION, records = {} }
 	pendingQuest, lastUnnamed = nil, nil
 	PathPack:Print(("Leveling history cleared (%d level%s)."):format(n, n == 1 and "" or "s"), MODULE_ID)
 	if active then syncWithCurrent() end
@@ -907,9 +1390,32 @@ function H.StatusLines()
 			Played.FormatDuration(playedNow() - r.startPlayed), n(r.totals.quests), n(r.totals.kills), n(r.restedBonus),
 			n(r.totals.exploration), n(r.totals.other))
 		add("Current record: %d turn-ins, %d kills, %d quests listed", r.quests.count, r.kills.count, #r.quests.list)
+		local tb = H.TimeBreakdown(r)
+		if tb then
+			local D = Played.FormatDuration
+			add("Current record time: quests %s, kills %s, exploration %s, other %s, dead %s, open gap %s, not attributed %s%s",
+				D(tb.quests), D(tb.kills), D(tb.exploration), D(tb.other), D(tb.dead), D(tb.open), D(tb.untracked),
+				afkSince and " (AFK now)" or "")
+		else
+			add("Current record time: no time data yet")
+		end
 	else
 		add("Current record: none")
 	end
+	local exactCount, estimatedCount, noTime = 0, 0, 0
+	for _, rec in ipairs(records) do
+		if rec.endPlayed then
+			local est = estimateFor(rec)
+			if est then estimatedCount = estimatedCount + 1 end
+			if type(rec.time) == "table" and not est then exactCount = exactCount + 1 end
+			if type(rec.time) ~= "table" and not est then noTime = noTime + 1 end
+		end
+	end
+	add("Closed levels' time breakdown: %d exact, %d estimated from the XP timeline (backfill), %d none",
+		exactCount, estimatedCount, noTime)
+	local off = {}
+	for _, kind in ipairs(H.FILTER_KINDS) do if H.IsExcluded(kind) then off[#off + 1] = kind end end
+	add("Window filter: %s; dead-time threshold %d min (account-wide)", #off > 0 and ("excluding " .. table.concat(off, ", ")) or "none", H.GetDeadMinutes())
 	add("Attribution this session: kills %d (%s XP, rested %s), quests %d (%s XP), exploration %d (%s XP)",
 		counters.kills, n(counters.killXP), n(counters.rested), counters.quests, n(counters.questXP),
 		counters.exploration, n(counters.explorationXP))

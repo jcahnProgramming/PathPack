@@ -5,14 +5,26 @@
 --   header   24px: round "PP" mark, "TTL History", "<Race> <Class> · this character", close button
 --   summary  46px: three columns with 1px dividers: level + TTL, average played per level (last 5
 --                  completed levels), smoothed XP/hour
---   legend   22px: Quests, Kills, Exploration, Other, Rested bonus (xp.* theme tokens)
+--   legend   22px: toggle chips Quests, Kills, Exploration, Other, Rested bonus, Dead time (xp.* theme
+--                  tokens) and a "Reset" link while any chip is off. A chip that's off is dimmed and
+--                  struck through, and its type is left out of everything in the window: each row's
+--                  Played and XP/h, the sparkline bars, the Sources bars and the summary strip (which
+--                  then shows a FILTERED tag). Saved account-wide (PathPackDB.ttlHistory.exclude, see
+--                  TTLHistory.lua). At least one of the four XP types stays on.
 --   columns  18px: Level | Played | XP/h | XP over the level | Sources
 --   list         : one 38px row per level, newest first, the live level on top. Mouse wheel or the
 --                  slim scrollbar scrolls it. Rows are pooled: only the visible ones exist.
 --     sparkline: 45 bars (3px + 1px gap), height = that slice's XP, color = its dominant source;
 --                a live row shows the slots still to play as 1px stubs.
---     sources  : 8px stacked bar of quests / kills (rested bonus as its own segment) / exploration / other.
+--     sources  : a 6px XP-share bar (quests / kills, rested bonus as its own segment / exploration /
+--                other) over a 3px TIME-share bar (played time per type, dead time in xp.dead gray;
+--                time not attributed yet stays empty). Levels recorded before time tracking use the
+--                breakdown estimated from their XP timeline (TTLHistory.lua, "Backfill"), which works
+--                like recorded data everywhere (Played, XP/h, chips, threshold, summary); their Played
+--                value gets a small "est." tag. Only a level with no XP timeline at all has no time
+--                bar ("—"). Hover it for XP, % of XP, time and % of time per type.
 -- Hover a row for its breakdown and detected sessions, or a single bar for that slice.
+-- The level column reads "58 › 59": U+203A is in Expressway, U+2192 (→) isn't.
 -- Plain frames only (never secure), so it can be opened, moved and closed in combat.
 local _, ns = ...
 local PathPack = ns.PathPack
@@ -39,8 +51,12 @@ local MEDIA = "Interface\\AddOns\\PathPack\\Media\\"
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 
 local SOURCE_ORDER = { "quests", "kills", "exploration", "other", "rested" }
-local SOURCE_TOKEN = { quests = "xp.quests", kills = "xp.kills", exploration = "xp.exploration", other = "xp.other", rested = "xp.rested" }
-local SOURCE_NAME = { quests = "Quests", kills = "Kills", exploration = "Exploration", other = "Other", rested = "Rested bonus" }
+local CHIP_ORDER = { "quests", "kills", "exploration", "other", "rested", "dead" }
+local TIME_ORDER = { "quests", "kills", "exploration", "other", "dead" }
+local SOURCE_TOKEN = { quests = "xp.quests", kills = "xp.kills", exploration = "xp.exploration", other = "xp.other", rested = "xp.rested", dead = "xp.dead" }
+local SOURCE_NAME = { quests = "Quests", kills = "Kills", exploration = "Exploration", other = "Other", rested = "Rested bonus", dead = "Dead time" }
+local CHIP_GAP = 12
+local XP_BAR_H, TIME_BAR_H = 6, 3
 
 local floor, max, min = math.floor, math.max, math.min
 
@@ -49,7 +65,8 @@ local rows = {}
 local items = {}
 local offset = 0
 local ticker
-local arrow = "->"
+local arrow = "\226\128\186" -- U+203A SINGLE RIGHT-POINTING ANGLE QUOTATION MARK (Expressway has it; it lacks U+2192)
+local ex = {} -- [kind] = true while that chip is off (copied from the saved filter on every refresh)
 local texts, textures = {}, {}
 local refresh -- forward
 
@@ -142,9 +159,20 @@ local function levelLabel(r)
 	return ("%d %s %d"):format(r.level, arrow, r.level + 1)
 end
 
--- Average XP/hour over the level (played time), or nil when too short.
-local function levelRate(r, now)
-	local duration = (r.endPlayed or now) - r.startPlayed
+local function updateExclusions()
+	ex = {}
+	for _, kind in ipairs(CHIP_ORDER) do ex[kind] = H.IsExcluded(kind) or nil end
+end
+
+-- Played seconds shown for a record: minus excluded time when it has time data.
+local function shownDuration(f)
+	return f.timeKnown and f.duration or f.rawDuration
+end
+
+-- Average XP/hour over the level (played time, after the filter), or nil when too short.
+local function levelRate(r, now, f)
+	f = f or H.Filtered(r, now)
+	local duration = shownDuration(f)
 	if duration < 60 then return nil end
 	local xp
 	if r.endPlayed and r.xpToLevel and not r.gap then
@@ -152,7 +180,16 @@ local function levelRate(r, now)
 	else
 		xp = H.TotalOf(r) + ((r.partial and r.levelStartKnown) and (r.startXP or 0) or 0)
 	end
-	return xp / duration * 3600
+	return max(0, xp - f.excludedXP) / duration * 3600
+end
+
+-- A bar's (or bucket's) XP per source after the filter: quests, kills, exploration, other.
+local function includedParts(b)
+	local q = ex.quests and 0 or b[1]
+	local k = ex.kills and 0 or (b[2] - (ex.rested and (b[5] or 0) or 0))
+	local e = ex.exploration and 0 or b[3]
+	local o = ex.other and 0 or b[4]
+	return max(0, q), max(0, k), max(0, e), max(0, o)
 end
 
 local function topZone(r)
@@ -242,10 +279,16 @@ local function rowTooltip(row)
 	GameTooltip:ClearAllPoints()
 	GameTooltip:SetPoint("TOPLEFT", row, "TOPRIGHT", 10, 0)
 	local pr, pg, pb = Theme:Get("text.primary")
-	GameTooltip:SetText("Level " .. levelLabel(r), pr, pg, pb)
-	local duration = (r.endPlayed or now) - r.startPlayed
-	local rate = levelRate(r, now)
-	secondaryLine(("%s played%s · %s XP/h"):format(fmtPlayed(duration), r.endPlayed and "" or " so far", rate and fmtK(rate) or "--"))
+	-- The tooltip font may not be Expressway, so no special arrow glyph here.
+	GameTooltip:SetText(("Level %d to %d"):format(r.level, r.level + 1), pr, pg, pb)
+	local f = H.Filtered(r, now)
+	local rate = levelRate(r, now, f)
+	local filtered = H.IsFiltered()
+	secondaryLine(("%s played%s · %s XP/h%s"):format(fmtPlayed(shownDuration(f)), r.endPlayed and "" or " so far",
+		rate and fmtK(rate) or "--", filtered and " (filtered)" or ""))
+	if filtered and H.IsTimeFiltered() and not f.timeKnown then
+		secondaryLine("No time breakdown for this level (recorded before time tracking, with no XP timeline), so its played time isn't filtered.")
+	end
 	if r.partial then
 		secondaryLine(r.levelStartKnown and "Partial: started mid-level (played time covers the whole level)"
 			or "Partial: started mid-level")
@@ -253,11 +296,14 @@ local function rowTooltip(row)
 	if r.gap then secondaryLine("Closed without seeing the level-up (not recording at the time)") end
 
 	addDivider()
-	local total = H.TotalOf(r)
-	if total <= 0 then
+	local total = f.xpTotal
+	if H.TotalOf(r) <= 0 then
 		secondaryLine("No XP recorded yet.")
 	else
-		local function pct(v) return floor(v / total * 100 + 0.5) end
+		local function pct(v) return total > 0 and floor(v / total * 100 + 0.5) or 0 end
+		local function excludedLine(source)
+			secondaryLine(("%s%s: excluded"):format(swatch(SOURCE_TOKEN[source]), SOURCE_NAME[source]))
+		end
 		local q = r.quests or {}
 		local extra = ""
 		if (q.count or 0) > 0 then
@@ -265,17 +311,27 @@ local function rowTooltip(row)
 			if q.biggest then extra = extra .. (", biggest: '%s' +%s"):format(tostring(q.biggest.name), fmtNum(q.biggest.xp)) end
 			extra = extra .. ")"
 		end
-		primaryLine(("%sQuests %d%%%s"):format(swatch("xp.quests"), pct(r.totals.quests), extra))
+		if ex.quests then excludedLine("quests") else
+			primaryLine(("%sQuests %d%%%s"):format(swatch("xp.quests"), pct(f.xp.quests), extra))
+		end
 		local kills = r.kills or {}
 		extra = ""
 		if (kills.count or 0) > 0 then
 			local zone = topZone(r)
 			extra = (" (%d kill%s%s)"):format(kills.count, kills.count == 1 and "" or "s", zone and (", mostly " .. zone) or "")
 		end
-		primaryLine(("%sKills %d%%%s"):format(swatch("xp.kills"), pct(r.totals.kills), extra))
-		primaryLine(("%sExploration %d%%"):format(swatch("xp.exploration"), pct(r.totals.exploration)))
-		primaryLine(("%sOther %d%%"):format(swatch("xp.other"), pct(r.totals.other)))
-		primaryLine(("%sRested bonus +%s"):format(swatch("xp.rested"), fmtNum(r.restedBonus or 0)))
+		if ex.kills then excludedLine("kills") else
+			primaryLine(("%sKills %d%%%s"):format(swatch("xp.kills"), pct(f.xp.kills), extra))
+		end
+		if ex.exploration then excludedLine("exploration") else
+			primaryLine(("%sExploration %d%%"):format(swatch("xp.exploration"), pct(f.xp.exploration)))
+		end
+		if ex.other then excludedLine("other") else
+			primaryLine(("%sOther %d%%"):format(swatch("xp.other"), pct(f.xp.other)))
+		end
+		if ex.rested or ex.kills then excludedLine("rested") else
+			primaryLine(("%sRested bonus +%s"):format(swatch("xp.rested"), fmtNum(f.xp.rested)))
+		end
 	end
 
 	addDivider()
@@ -310,14 +366,18 @@ local function barTooltip(row, index)
 		showTooltip()
 		return
 	end
-	local total = b and (b[1] + b[2] + b[3] + b[4]) or 0
+	local q, k, e, o = 0, 0, 0, 0
+	if b then q, k, e, o = includedParts(b) end
+	local total = q + k + e + o
 	if total <= 0 then
-		secondaryLine("No XP in this slice.")
+		secondaryLine(H.IsFiltered() and "No XP of the included types in this slice." or "No XP in this slice.")
 		showTooltip()
 		return
 	end
+	local values = { quests = q, kills = k, exploration = e, other = o,
+		rested = (ex.rested or ex.kills) and 0 or (b[5] or 0) }
 	for _, source in ipairs(SOURCE_ORDER) do
-		local value = b[H.SLOT[source]] or 0
+		local value = values[source] or 0
 		if value >= 0.5 then
 			primaryLine(("%s%s +%s"):format(swatch(SOURCE_TOKEN[source]), SOURCE_NAME[source], fmtNum(value)))
 		end
@@ -329,7 +389,7 @@ local function barTooltip(row, index)
 		local at = q.t - r.startPlayed
 		if at >= t0 and (at < t1 or (index == BARS and at <= t1)) then quests[#quests + 1] = q end
 	end
-	local share = b[1] / total
+	local share = q / total
 	if #quests > 0 and share >= 0.4 then
 		addDivider()
 		local first, last, biggest = quests[1].t, quests[1].t, quests[1]
@@ -346,6 +406,70 @@ local function barTooltip(row, index)
 		secondaryLine(("Quest XP is %d%% of this bucket"):format(floor(share * 100 + 0.5)))
 	else
 		secondaryLine(("+%s XP"):format(fmtNum(total)))
+	end
+	showTooltip()
+end
+
+---------------------------------------------------------------------------
+-- Sources tooltip: XP, % of XP, time, % of time per type
+---------------------------------------------------------------------------
+local function sourcesTooltip(row)
+	local r = row.record
+	if not (r and tooltipsOn()) then return end
+	local now = playedNow()
+	local f = H.Filtered(r, now)
+	local tb = f.time
+	hideDividers()
+	GameTooltip:SetOwner(row.src, "ANCHOR_NONE")
+	GameTooltip:ClearAllPoints()
+	GameTooltip:SetPoint("TOPLEFT", row, "TOPRIGHT", 10, 0)
+	local pr, pg, pb = Theme:Get("text.primary")
+	GameTooltip:SetText(("Sources, level %d to %d"):format(r.level, r.level + 1), pr, pg, pb)
+	local played = shownDuration(f)
+	secondaryLine(("XP (share of %s XP) · played time (share of %s)%s"):format(fmtNum(f.xpTotal), fmtPlayed(played),
+		H.IsFiltered() and ", filtered" or ""))
+	addDivider()
+	local function xpPart(v)
+		return ("%s XP (%d%%)"):format(fmtNum(v), f.xpTotal > 0 and floor(v / f.xpTotal * 100 + 0.5) or 0)
+	end
+	local function timePart(v)
+		if not tb then return "\226\128\148" end -- em dash: no time data for this record
+		return ("%s (%d%%)"):format(fmtPlayed(v), played > 0 and floor(v / played * 100 + 0.5) or 0)
+	end
+	for _, source in ipairs(H.XP_TYPES) do
+		local name = swatch(SOURCE_TOKEN[source]) .. SOURCE_NAME[source]
+		if ex[source] then
+			secondaryLine(name .. ": excluded")
+		else
+			primaryLine(("%s: %s · %s"):format(name, xpPart(f.xp[source]), timePart(tb and tb[source] or 0)))
+		end
+	end
+	local restedName = swatch(SOURCE_TOKEN.rested) .. SOURCE_NAME.rested
+	if ex.rested or ex.kills then
+		secondaryLine(restedName .. ": excluded")
+	else
+		primaryLine(("%s: %s, part of Kills (no time of its own)"):format(restedName, xpPart(f.xp.rested)))
+	end
+	local deadName = swatch(SOURCE_TOKEN.dead) .. SOURCE_NAME.dead
+	if ex.dead then
+		secondaryLine(deadName .. ": excluded")
+	else
+		primaryLine(("%s: %s"):format(deadName, timePart(tb and tb.dead or 0)))
+	end
+	addDivider()
+	if not tb then
+		secondaryLine("No time breakdown: this level was recorded before time tracking and has no XP timeline.")
+	else
+		if tb.estimated then
+			-- U+00B1 is in every client font (Latin-1); the tooltip font may not be Expressway.
+			secondaryLine("Time breakdown estimated from the level's XP timeline (\194\177" .. "1 slice)")
+		end
+		if tb.open > 0 then secondaryLine(("Current gap: %s, not attributed yet."):format(fmtPlayed(tb.open))) end
+		if tb.untracked >= 30 then
+			secondaryLine(("Not attributed: %s (before %s started)."):format(fmtPlayed(tb.untracked),
+				tb.estimated and "recording" or "time tracking"))
+		end
+		secondaryLine(("Dead time: gaps of %d+ min between XP, time flagged AFK, and time from the last XP to logout."):format(H.GetDeadMinutes()))
 	end
 	showTooltip()
 end
@@ -430,8 +554,12 @@ local function createRow(list)
 	row.partialText = newText(row, 10, "text.secondary")
 
 	row.played = newText(row, 12, "text.primary")
-	row.played:SetPoint("LEFT", row, "LEFT", X_PLAYED, 0)
 	row.played:SetWidth(52)
+	-- "est.": the level's time breakdown is estimated (shown under Played, like "(partial)" under Level)
+	row.estTag = newText(row, 9, "text.secondary")
+	row.estTag:SetText("est.")
+	row.estTag:SetPoint("TOPLEFT", row, "TOPLEFT", X_PLAYED, -22)
+	row.estTag:Hide()
 	row.xph = newText(row, 12, "text.primary")
 	row.xph:SetPoint("LEFT", row, "LEFT", X_XPH, 0)
 	row.xph:SetWidth(46)
@@ -481,18 +609,42 @@ local function createRow(list)
 
 	-- Sources bar
 	local src = CreateFrame("Frame", nil, row)
-	src:SetHeight(8)
+	src:SetHeight(XP_BAR_H + 1 + TIME_BAR_H)
 	src:SetPoint("LEFT", row, "LEFT", X_SOURCES, 0)
 	src:SetPoint("RIGHT", row, "RIGHT", -PAD, 0)
+	src:EnableMouse(true)
+	src:EnableMouseWheel(true)
+	src:SetScript("OnMouseWheel", function(_, delta) scrollBy(delta) end)
 	src.bg = colorTex(src:CreateTexture(nil, "BACKGROUND"), "field")
-	src.bg:SetAllPoints(src)
+	src.bg:SetPoint("TOPLEFT"); src.bg:SetPoint("TOPRIGHT"); src.bg:SetHeight(XP_BAR_H)
+	src.timeBg = colorTex(src:CreateTexture(nil, "BACKGROUND"), "field")
+	src.timeBg:SetPoint("BOTTOMLEFT"); src.timeBg:SetPoint("BOTTOMRIGHT"); src.timeBg:SetHeight(TIME_BAR_H)
 	src.segs = {}
 	for i = 1, #SOURCE_ORDER do
 		local t = src:CreateTexture(nil, "ARTWORK")
-		t:SetHeight(8)
+		t:SetHeight(XP_BAR_H)
 		t:Hide()
 		src.segs[i] = t
 	end
+	src.timeSegs = {}
+	for i = 1, #TIME_ORDER do
+		local t = src:CreateTexture(nil, "ARTWORK")
+		t:SetHeight(TIME_BAR_H)
+		t:Hide()
+		src.timeSegs[i] = t
+	end
+	src:SetScript("OnEnter", function()
+		setHover(row, true)
+		sourcesTooltip(row)
+	end)
+	src:SetScript("OnLeave", function()
+		hideTooltip()
+		if row:IsMouseOver() then
+			rowTooltip(row)
+		else
+			setHover(row, false)
+		end
+	end)
 	row.src = src
 
 	row:SetScript("OnEnter", function(self)
@@ -501,7 +653,7 @@ local function createRow(list)
 	end)
 	row:SetScript("OnLeave", function(self)
 		if not self:IsMouseOver() then setHover(self, false) end
-		if not self.spark:IsMouseOver() then hideTooltip() end
+		if not (self.spark:IsMouseOver() or self.src:IsMouseOver()) then hideTooltip() end
 	end)
 	return row
 end
@@ -546,22 +698,34 @@ local function fillRow(row, r, isLive, now)
 	row.partialText:SetText(note or "")
 	row.partialText:SetShown(note ~= nil)
 
-	local duration = (r.endPlayed or now) - r.startPlayed
+	local f = H.Filtered(r, now)
+	local duration = shownDuration(f)
 	row.played:SetText(isLive and (fmtPlayed(duration) .. " so far") or fmtPlayed(duration))
+	local estimated = f.estimated and true or false
+	row.played:ClearAllPoints()
+	if estimated then
+		row.played:SetPoint("TOPLEFT", row, "TOPLEFT", X_PLAYED, -7)
+	else
+		row.played:SetPoint("LEFT", row, "LEFT", X_PLAYED, 0)
+	end
+	row.estTag:SetShown(estimated)
 	setTextSize(row.played, isLive and 11 or 12)
-	local rate = levelRate(r, now)
+	local rate = levelRate(r, now, f)
 	row.xph:SetText(rate and fmtK(rate) or "--")
 
 	-- Sparkline
 	local bars, span, past = H.Bars(r, now, isLive and projectedSpan(r, now) or nil)
 	row.bars, row.span, row.past = bars, span, past
+	-- Excluded types are left out: bar height and color use the included XP only.
 	local peak = 0
+	local included = {}
 	for i = 1, BARS do
-		local b = bars[i]
-		peak = max(peak, b[1] + b[2] + b[3] + b[4])
+		local q, k, e, o = includedParts(bars[i])
+		included[i] = { q, k, e, o }
+		peak = max(peak, q + k + e + o)
 	end
 	for i = 1, BARS do
-		local t, b = row.barTex[i], bars[i]
+		local t, b = row.barTex[i], included[i]
 		local total = b[1] + b[2] + b[3] + b[4]
 		if i > past then
 			local sr, sg, sb = Theme:Get("text.secondary")
@@ -577,24 +741,25 @@ local function fillRow(row, r, isLive, now)
 		end
 	end
 
-	-- Sources bar: quests, kills without rested, rested, exploration, other
-	local total = H.TotalOf(r)
+	-- Sources: XP-share bar (quests, kills without rested, rested, exploration, other) after the filter.
+	local total = f.xpTotal
 	local width = row.src:GetWidth() or 0
 	if width <= 0 then width = (WIDTH - 2 - SCROLL_W - 6) - X_SOURCES - PAD end
-	local rested = min(r.restedBonus or 0, r.totals.kills)
 	local parts = {
-		{ "xp.quests", r.totals.quests }, { "xp.kills", r.totals.kills - rested }, { "xp.rested", rested },
-		{ "xp.exploration", r.totals.exploration }, { "xp.other", r.totals.other },
+		{ "xp.quests", f.xp.quests }, { "xp.kills", f.xp.kills - f.xp.rested }, { "xp.rested", f.xp.rested },
+		{ "xp.exploration", f.xp.exploration }, { "xp.other", f.xp.other },
 	}
+	local lastIndex = 0
+	for i, part in ipairs(parts) do if part[2] > 0 then lastIndex = i end end
 	local x = 0
 	for i, part in ipairs(parts) do
 		local seg = row.src.segs[i]
 		local w = total > 0 and floor(part[2] / total * width + 0.5) or 0
-		if i == #parts and total > 0 then w = max(0, floor(width - x + 0.5)) end
+		if i == lastIndex and total > 0 then w = max(0, floor(width - x + 0.5)) end
 		if w >= 1 and part[2] > 0 then
 			seg:SetColorTexture(Theme:Get(part[1]))
 			seg:ClearAllPoints()
-			seg:SetPoint("LEFT", row.src, "LEFT", x, 0)
+			seg:SetPoint("TOPLEFT", row.src, "TOPLEFT", x, 0)
 			seg:SetWidth(w)
 			seg:Show()
 			x = x + w
@@ -602,6 +767,28 @@ local function fillRow(row, r, isLive, now)
 			seg:Hide()
 		end
 	end
+	-- Time-share bar: played time per type (dead time gray), as a share of the shown played time.
+	-- Time not attributed yet (current gap, before tracking started) stays empty.
+	local tb = f.time
+	local played = shownDuration(f)
+	x = 0
+	for i, kind in ipairs(TIME_ORDER) do
+		local seg = row.src.timeSegs[i]
+		local value = (tb and not ex[kind]) and (tb[kind] or 0) or 0
+		local w = played > 0 and floor(value / played * width + 0.5) or 0
+		w = min(w, floor(width - x))
+		if w >= 1 then
+			seg:SetColorTexture(Theme:Get(SOURCE_TOKEN[kind]))
+			seg:ClearAllPoints()
+			seg:SetPoint("BOTTOMLEFT", row.src, "BOTTOMLEFT", x, 0)
+			seg:SetWidth(w)
+			seg:Show()
+			x = x + w
+		else
+			seg:Hide()
+		end
+	end
+	row.src.timeBg:SetAlpha(tb and 1 or 0.4)
 	setHover(row, row.hovered and row:IsMouseOver() or false)
 end
 
@@ -676,29 +863,163 @@ local function updateSummary(now)
 	else
 		s[1].label:SetText("LEVEL")
 	end
-	local _, ttlText = nil, "--"
-	if ns.TTL then _, ttlText = ns.TTL.GetTTL() end
-	s[1].value:SetText("TTL " .. tostring(ttlText or "--"))
-
-	-- Average played per level over the last 5 completed levels with an exact duration.
+	local filtered = H.IsFiltered()
+	local timeFiltered = H.IsTimeFiltered()
 	local records = H.GetRecords()
+
+	-- XP/hour: the smoothed rate, or with a filter, the filtered XP / filtered played time over this
+	-- level and the 2 before it (time not attributed doesn't count; records without time data are
+	-- skipped while time is filtered).
+	local rate
+	if filtered then
+		local xpSum, timeSum, used = 0, 0, 0
+		for i = #records, 1, -1 do
+			local f = H.Filtered(records[i], now)
+			if f.timeKnown or not timeFiltered then
+				local d = shownDuration(f)
+				if f.timeKnown then d = d - f.time.untracked - f.time.open end
+				xpSum, timeSum, used = xpSum + f.xpTotal, timeSum + max(0, d), used + 1
+				if used == 3 then break end
+			end
+		end
+		if timeSum >= 60 then rate = xpSum / timeSum * 3600 end
+		s[3].label:SetText("XP / HOUR (FILTERED)")
+	else
+		rate = ns.TTL and ns.TTL.GetRatePerHour()
+		s[3].label:SetText("XP / HOUR (SMOOTHED)")
+	end
+	s[3].value:SetText(rate and fmtK(rate) or "--")
+
+	-- TTL: the TTL window's estimate, or XP still needed / the filtered rate.
+	local ttlText = "--"
+	if filtered then
+		if rate and rate > 0 and xp and maxXP and maxXP > 0 and ns.TTL then
+			ttlText = ns.TTL.FormatTTL((maxXP - xp) / rate * 3600)
+		end
+	elseif ns.TTL then
+		local _, text = ns.TTL.GetTTL()
+		ttlText = text or "--"
+	end
+	s[1].value:SetText("TTL " .. tostring(ttlText))
+
+	-- Average played per level over the last 5 completed levels with an exact duration (after the
+	-- filter; while time is filtered, levels without time data are skipped).
 	local sum, count = 0, 0
 	for i = #records, 1, -1 do
 		local r = records[i]
 		if r.endPlayed and not r.gap and (not r.partial or r.levelStartKnown) then
-			sum, count = sum + (r.endPlayed - r.startPlayed), count + 1
-			if count == 5 then break end
+			local f = H.Filtered(r, now)
+			if f.timeKnown or not timeFiltered then
+				sum, count = sum + shownDuration(f), count + 1
+				if count == 5 then break end
+			end
 		end
 	end
 	s[2].value:SetText(count > 0 and fmtPlayed(sum / count) or "--")
-	local rate = ns.TTL and ns.TTL.GetRatePerHour()
-	s[3].value:SetText(rate and fmtK(rate) or "--")
+	window.filteredTag:SetShown(filtered)
+end
+
+---------------------------------------------------------------------------
+-- Legend chips
+---------------------------------------------------------------------------
+local function chipTooltip(chip, blocked)
+	if not (blocked or tooltipsOn()) then return end
+	hideDividers()
+	GameTooltip:SetOwner(chip, "ANCHOR_BOTTOM")
+	local pr, pg, pb = Theme:Get("text.primary")
+	local name = SOURCE_NAME[chip.kind]
+	if blocked then
+		GameTooltip:SetText("At least one XP type must stay on.", pr, pg, pb)
+	else
+		GameTooltip:SetText((ex[chip.kind] and "Click to include " or "Click to exclude ") .. name, pr, pg, pb)
+		if chip.kind == "dead" then
+			secondaryLine(("Dead time: gaps of %d+ min between XP, time flagged AFK, and time from the last XP to logout. Excluding it shows active time only."):format(H.GetDeadMinutes()))
+		elseif chip.kind == "rested" then
+			secondaryLine("The rested bonus part of kill XP. Excluding it removes that XP only (it has no time of its own).")
+		else
+			secondaryLine("Excluding it removes its XP and the played time attributed to it.")
+		end
+	end
+	showTooltip()
+end
+
+local function layoutChips()
+	local legend = window.legend
+	local previous
+	for _, chip in ipairs(legend.chips) do
+		chip:SetWidth(8 + 5 + math.ceil(chip.label:GetStringWidth() or 40))
+		chip:ClearAllPoints()
+		if previous then
+			chip:SetPoint("LEFT", previous, "RIGHT", CHIP_GAP, 0)
+		else
+			chip:SetPoint("LEFT", legend, "LEFT", PAD, 0)
+		end
+		previous = chip
+	end
+	local reset = legend.reset
+	reset:SetWidth(math.ceil(reset.text:GetStringWidth() or 30) + 4)
+	reset:ClearAllPoints()
+	reset:SetPoint("LEFT", previous, "RIGHT", CHIP_GAP + 2, 0)
+end
+
+local function updateChips()
+	local legend = window.legend
+	for _, chip in ipairs(legend.chips) do
+		local off = ex[chip.kind] and true or false
+		chip.swatch:SetAlpha(off and 0.25 or 1)
+		chip.label:SetAlpha(off and 0.45 or 1)
+		chip.strike:SetShown(off)
+	end
+	legend.reset:SetShown(H.IsFiltered())
+end
+
+local function createChip(legend, kind)
+	local chip = CreateFrame("Button", nil, legend)
+	chip:SetHeight(LEGEND_H)
+	chip.kind = kind
+	chip.swatch = colorTex(chip:CreateTexture(nil, "ARTWORK"), SOURCE_TOKEN[kind])
+	chip.swatch:SetSize(8, 8)
+	chip.swatch:SetPoint("LEFT", chip, "LEFT", 0, 0)
+	chip.label = newText(chip, 11, "text.secondary")
+	chip.label:SetPoint("LEFT", chip.swatch, "RIGHT", 5, 0)
+	chip.label:SetText(SOURCE_NAME[kind])
+	chip.strike = colorTex(chip:CreateTexture(nil, "OVERLAY"), "text.secondary")
+	chip.strike:SetHeight(1)
+	chip.strike:SetPoint("LEFT", chip.label, "LEFT", -1, 0)
+	chip.strike:SetPoint("RIGHT", chip.label, "RIGHT", 1, 0)
+	chip.strike:Hide()
+	chip:SetScript("OnClick", function(self)
+		local off = H.IsExcluded(self.kind)
+		if not off and not H.CanExclude(self.kind) then
+			chipTooltip(self, true)
+			return
+		end
+		H.SetExcluded(self.kind, not off)
+		if PlaySound and SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON then
+			pcall(PlaySound, off and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON or SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF)
+		end
+		refresh()
+		if self:IsMouseOver() then chipTooltip(self) end
+	end)
+	chip:SetScript("OnEnter", function(self)
+		self.label.ppToken = "text.primary"
+		styleText(self.label)
+		chipTooltip(self)
+	end)
+	chip:SetScript("OnLeave", function(self)
+		self.label.ppToken = "text.secondary"
+		styleText(self.label)
+		hideTooltip()
+	end)
+	return chip
 end
 
 refresh = function(scrollOnly)
 	if not (window and window:IsShown()) then return end
 	local now = playedNow()
+	updateExclusions()
 	if not scrollOnly then
+		updateChips()
 		items = {}
 		local records = H.GetRecords()
 		for i = #records, 1, -1 do items[#items + 1] = records[i] end
@@ -714,12 +1035,6 @@ end
 ---------------------------------------------------------------------------
 -- Window
 ---------------------------------------------------------------------------
-local function pickArrow(fs)
-	fs:SetText("\226\134\146") -- U+2192 RIGHTWARDS ARROW
-	local w = fs:GetStringWidth() or 0
-	arrow = w >= 3 and "\226\134\146" or "->"
-end
-
 local function createWindow()
 	local f = Panel:Create({
 		key = KEY,
@@ -801,26 +1116,56 @@ local function createWindow()
 		end
 		f.summary[i] = col
 	end
+	-- "FILTERED" tag: shown while any legend chip is off, so the numbers aren't mistaken for raw ones.
+	local tag = CreateFrame("Frame", nil, strip)
+	tag:SetHeight(13)
+	tag:SetPoint("TOPRIGHT", strip, "TOPRIGHT", -PAD, -7)
+	tag.bg = colorTex(tag:CreateTexture(nil, "ARTWORK"), "accent")
+	tag.bg:SetAllPoints(tag)
+	tag.text = newText(tag, 9, "accent.on", true)
+	tag.text:SetPoint("CENTER", tag, "CENTER", 0, 0)
+	tag.text:SetText("FILTERED")
+	tag:SetWidth(math.ceil(tag.text:GetStringWidth() or 44) + 10)
+	tag:Hide()
+	f.filteredTag = tag
 
 	-- Legend
 	local legend = CreateFrame("Frame", nil, f)
 	legend:SetPoint("TOPLEFT", strip, "BOTTOMLEFT", 0, 0)
 	legend:SetPoint("TOPRIGHT", strip, "BOTTOMRIGHT", 0, 0)
 	legend:SetHeight(LEGEND_H)
-	local previous
-	for _, source in ipairs(SOURCE_ORDER) do
-		local sw = colorTex(legend:CreateTexture(nil, "ARTWORK"), SOURCE_TOKEN[source])
-		sw:SetSize(8, 8)
-		if previous then
-			sw:SetPoint("LEFT", previous, "RIGHT", 14, 0)
-		else
-			sw:SetPoint("LEFT", legend, "LEFT", PAD, 0)
+	legend.chips = {}
+	for _, kind in ipairs(CHIP_ORDER) do legend.chips[#legend.chips + 1] = createChip(legend, kind) end
+	local reset = CreateFrame("Button", nil, legend)
+	reset:SetHeight(LEGEND_H)
+	reset.text = newText(reset, 11, "accent")
+	reset.text:SetPoint("LEFT", reset, "LEFT", 0, 0)
+	reset.text:SetText("Reset")
+	reset.line = colorTex(reset:CreateTexture(nil, "ARTWORK"), "accent")
+	reset.line:SetHeight(1)
+	reset.line:SetPoint("TOPLEFT", reset.text, "BOTTOMLEFT", 0, -1)
+	reset.line:SetPoint("TOPRIGHT", reset.text, "BOTTOMRIGHT", 0, -1)
+	reset.line:Hide()
+	reset:SetScript("OnClick", function()
+		H.ResetFilter()
+		refresh()
+	end)
+	reset:SetScript("OnEnter", function(self)
+		self.line:Show()
+		if tooltipsOn() then
+			GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			GameTooltip:SetText("Include every type again", Theme:Get("text.primary"))
+			GameTooltip:Show()
 		end
-		local label = newText(legend, 11, "text.secondary")
-		label:SetPoint("LEFT", sw, "RIGHT", 5, 0)
-		label:SetText(SOURCE_NAME[source])
-		previous = label
-	end
+	end)
+	reset:SetScript("OnLeave", function(self)
+		self.line:Hide()
+		hideTooltip()
+	end)
+	reset:Hide()
+	legend.reset = reset
+	f.legend = legend
+	layoutChips()
 
 	-- Column headers
 	local cols = CreateFrame("Frame", nil, f)
@@ -882,9 +1227,6 @@ local function createWindow()
 	bar:Hide()
 	f.scrollbar = bar
 
-	pickArrow(head.sub)
-	head.sub:SetText(strtrim(race .. " " .. class) .. " · this character")
-
 	f:SetScript("OnShow", function()
 		refresh()
 		if ticker then ticker:Cancel() end
@@ -944,6 +1286,7 @@ end)
 Theme:OnChanged(function()
 	if not window then return end
 	restyle()
+	layoutChips()
 	refresh()
 end)
 
@@ -957,7 +1300,7 @@ Panel:Describe(KEY, {
 ---------------------------------------------------------------------------
 -- Settings page section (Time To Level page, below Enabled)
 ---------------------------------------------------------------------------
-local SECTION_H = 136
+local SECTION_H = 176
 
 function ns.TTLHistorySettings(page, kit)
 	local sec = CreateFrame("Frame", nil, page)
@@ -973,10 +1316,40 @@ function ns.TTLHistorySettings(page, kit)
 	sec.track:SetPoint("TOPLEFT", sec.label, "BOTTOMLEFT", 0, -4)
 	sec.track:SetPoint("RIGHT", sec, "RIGHT", 0, 0)
 
+	-- Dead-time threshold (account-wide): a gap between XP events this long counts as dead time.
+	local dead = CreateFrame("Frame", nil, sec)
+	dead:SetHeight(40)
+	dead:SetPoint("TOPLEFT", sec.track, "BOTTOMLEFT", 0, 0)
+	dead:SetPoint("RIGHT", sec, "RIGHT", 0, 0)
+	dead.label = kit.newText(dead, 12, "text.primary")
+	dead.label:SetPoint("TOPLEFT", dead, "TOPLEFT", 0, -6)
+	dead.label:SetText("Dead time threshold")
+	dead.sub = kit.newText(dead, 11, "text.secondary")
+	dead.sub:SetPoint("TOPLEFT", dead.label, "BOTTOMLEFT", 0, -4)
+	dead.sub:SetText("Gaps between XP this long count as dead time")
+	dead.value = kit.newText(dead, 12, "text.primary")
+	dead.value:SetJustifyH("RIGHT")
+	dead.value:SetWidth(44)
+	dead.value:SetPoint("RIGHT", dead, "RIGHT", 0, 0)
+	if kit.createSlider then
+		dead.slider = kit.createSlider(dead, 110, H.DEAD_MIN, H.DEAD_MAX, 1, function(value)
+			H.SetDeadMinutes(value)
+			dead.value:SetText(("%d min"):format(H.GetDeadMinutes()))
+		end)
+		dead.slider:SetPoint("RIGHT", dead.value, "LEFT", -8, 0)
+		dead.slider:SetScript("OnEnter", function(self)
+			kit.showTooltip(self, "Dead time threshold", ("%d min. Saved account-wide; applies to all recorded levels at once."):format(H.GetDeadMinutes()))
+		end)
+		dead.slider:SetScript("OnLeave", function() kit.hideTooltip() end)
+	end
+	dead.line = kit.colorTex(dead:CreateTexture(nil, "BACKGROUND"), "row.line")
+	dead.line:SetPoint("BOTTOMLEFT"); dead.line:SetPoint("BOTTOMRIGHT"); dead.line:SetHeight(1)
+	sec.dead = dead
+
 	-- Buttons row
 	local actions = CreateFrame("Frame", nil, sec)
 	actions:SetHeight(44)
-	actions:SetPoint("TOPLEFT", sec.track, "BOTTOMLEFT", 0, -8)
+	actions:SetPoint("TOPLEFT", sec.dead, "BOTTOMLEFT", 0, -8)
 	actions:SetPoint("RIGHT", sec, "RIGHT", 0, 0)
 	actions.open = kit.createButton(actions, "Open history", 110, 20, {
 		tooltip = { "Open history", "Opens the TTL History window. You can also click the TTL box." },
@@ -995,7 +1368,7 @@ function ns.TTLHistorySettings(page, kit)
 	-- Inline confirm strip (replaces the buttons)
 	local confirm = CreateFrame("Frame", nil, sec)
 	confirm:SetHeight(44)
-	confirm:SetPoint("TOPLEFT", sec.track, "BOTTOMLEFT", 0, -8)
+	confirm:SetPoint("TOPLEFT", sec.dead, "BOTTOMLEFT", 0, -8)
 	confirm:SetPoint("RIGHT", sec, "RIGHT", 0, 0)
 	confirm.bg = kit.colorTex(confirm:CreateTexture(nil, "BACKGROUND"), "danger.soft")
 	confirm.bg:SetAllPoints(confirm)
@@ -1029,6 +1402,9 @@ function ns.TTLHistorySettings(page, kit)
 		self.track.switch:SetChecked(H.IsTracking())
 		self.track.switch:SetSwitchEnabled(on)
 		self.track:SetAlpha(on and 1 or 0.6)
+		local minutes = H.GetDeadMinutes()
+		if self.dead.slider then self.dead.slider:SetValueSilently(minutes) end
+		self.dead.value:SetText(("%d min"):format(minutes))
 		local count = #H.GetRecords()
 		if count == 0 then self.confirming = false end
 		self.actions.clear:SetAlpha(count > 0 and 1 or 0.5)

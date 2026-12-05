@@ -6,10 +6,12 @@
 --     options = { [moduleId] = { [featureId] = { [key] = value } } },  -- feature options (0.4.0)
 --     frames  = { [key] = { point, relativePoint, x, y, locked, tooltips } },  -- Panel windows
 --     window  = { ... },   -- settings window position before 0.4.0 (migrated to frames.settings)
---     debug   = true|false|nil,                    -- nil means default (on in 0.x)
+--     debug   = true|false|nil,                    -- obsolete (debug chat toggle before the unified
+--                                                  -- debug log); ignored, left as saved
 --     played  = { total, wall, synced },           -- played-time clock at the last save (0.5.0)
 --     ttlRate = { ... },                           -- Time To Level rate state (0.5.0, TimeToLevel.lua)
---     ttlHistory = { version, records = { ... } }, -- leveling history (0.5.0, TTLHistory.lua)
+--     ttlHistory = { version, records = { ... } }, -- leveling history (0.5.0, TTLHistory.lua);
+--                                                  -- version 2 (unreleased) adds record.time
 --   }
 --
 -- PathPackDB (account-wide, 0.4.0):
@@ -17,6 +19,8 @@
 --     theme   = "dark" | "alliance" | "horde" | "light" | "class",
 --     minimap = { hide, lock, minimapPos, showInCompartment },  -- LibDBIcon's db table
 --     modules = { [moduleId] = { [featureId] = true|false } },  -- features with storage = "account"
+--     ttlHistory = { exclude = { [kind] = true }, deadMinutes = 1..15 | nil },  -- TTL History window
+--                      filter chips and the dead-time threshold (unreleased; nil = 3 min)
 --     settingsOpacity = 0..100 | nil,   -- settings window absolute background opacity in percent
 --                                       -- (100 = fully solid; nil = 100)
 --   }
@@ -42,6 +46,14 @@ local function ensureAccountDB()
 	if type(PathPackDB.theme) ~= "string" then PathPackDB.theme = "dark" end
 	if type(PathPackDB.minimap) ~= "table" then PathPackDB.minimap = {} end
 	if type(PathPackDB.modules) ~= "table" then PathPackDB.modules = {} end
+	-- TTL History filter (unreleased): drop malformed values; the getters clamp the rest.
+	local filter = PathPackDB.ttlHistory
+	if filter ~= nil and type(filter) ~= "table" then
+		PathPackDB.ttlHistory = nil
+	elseif type(filter) == "table" then
+		if filter.exclude ~= nil and type(filter.exclude) ~= "table" then filter.exclude = nil end
+		if filter.deadMinutes ~= nil and type(filter.deadMinutes) ~= "number" then filter.deadMinutes = nil end
+	end
 	local opacity = PathPackDB.settingsOpacity
 	if opacity ~= nil and type(opacity) ~= "number" then
 		PathPackDB.settingsOpacity = nil
@@ -119,23 +131,4 @@ function ns:GetFrameState(key)
 	local frames = ensureDB().frames
 	if type(frames[key]) ~= "table" then frames[key] = {} end
 	return frames[key]
-end
-
--- Debug defaults to on for pre-release (0.x) and dev builds, off from 1.0 on.
-function ns:IsDebugDefault()
-	local version = tostring(PathPack.VERSION or "")
-	return version == "dev" or version:match("^0%.") ~= nil
-end
-
--- An explicit /pathpack debug choice is saved and wins over the default.
-function ns:IsDebugEnabled()
-	if ns.dbLoaded and type(PathPackCharDB.debug) == "boolean" then
-		return PathPackCharDB.debug
-	end
-	return ns:IsDebugDefault()
-end
-
-function ns:SetDebugEnabled(enabled)
-	if not ns.dbLoaded then return end
-	PathPackCharDB.debug = enabled and true or false
 end

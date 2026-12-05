@@ -11,7 +11,7 @@
 --   content     : one page per feature (Enabled, child switches, options, info box), Appearance
 --                (theme presets) and Windows (Show / Lock / Tooltips / Reset per Panel window),
 --                plus pages other PathPack addons add with PathPack:RegisterSettingsPage
---   footer  32px: "Copy debug log" (dev builds only), "Reset positions"
+--   footer  32px: "Copy debug log" (opens the debug log), "Reset positions"
 --
 -- Every color and font comes from theme tokens; a theme change re-skins the whole window.
 -- Switches are flat Buttons built from textures (26x14, small 24x12).
@@ -1307,24 +1307,13 @@ local function createWindow()
 	foot.reset:SetPoint("RIGHT", foot, "RIGHT", -10, 0)
 	foot.reset:SetScript("OnClick", function() Panel:ResetAllPositions() end)
 
-	--@debug@
-	-- Dev builds only (stripped by the packager): opens the copyable session log.
-	if ns.DevLog then
-		local log = createButton(foot, "Copy debug log", 146, 20, {
-			dashed = true, textToken = "text.secondary",
-			tooltip = { "Copy debug log", "Opens this session's PathPack log to copy (dev builds only)." },
-		})
-		log.text:ClearAllPoints()
-		log.text:SetPoint("LEFT", log, "LEFT", 10, 0)
-		log.dev = newText(log, 9, "accent", true)
-		log.dev:SetPoint("LEFT", log.text, "RIGHT", 8, 0)
-		log.dev:SetText("DEV")
-		log:SetPoint("LEFT", foot, "LEFT", 10, 0)
-		log:SetAlpha(0.85)
-		log:SetScript("OnClick", function() ns.DevLog.Open() end)
-		foot.log = log
-	end
-	--@end-debug@
+	-- Opens the unified debug log (Core/DebugLog.lua), in every build.
+	local log = createButton(foot, "Copy debug log", 120, 20, {
+		tooltip = { "Copy debug log", "Opens the PathPack debug log: every PathPack addon's debug lines, chat output and errors this session, ready to copy." },
+	})
+	log:SetPoint("LEFT", foot, "LEFT", 10, 0)
+	log:SetScript("OnClick", function() if ns.DebugLog then ns.DebugLog.Open() end end)
+	foot.log = log
 
 	f:SetScript("OnShow", function()
 		applyOpacity()

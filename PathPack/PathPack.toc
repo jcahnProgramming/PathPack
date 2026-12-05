@@ -9,9 +9,7 @@
 Libs\Libs.xml
 
 Core\API.lua
-#@debug@
-Dev\DevLog.lua
-#@end-debug@
+Core\DebugLog.lua
 Core\DB.lua
 Core\Theme.lua
 Core\Panel.lua

@@ -26,15 +26,19 @@ local PREFIX = "|cff4fa3ffPathPack|r"
 ns.chatReady = (IsLoggedIn and IsLoggedIn()) and true or false
 local pendingLines = {}
 
--- Optional sinks, set only by the dev-build log (PathPack/Dev/DevLog.lua). Release builds don't
--- ship that file, so both stay nil and output just prints.
---   ns.logSink(line)            every line PathPack prints
+-- Sinks set by the unified debug log (Core/DebugLog.lua, loaded right after this file, every build):
+--   ns.logSink(line, source)     every line PathPack prints to chat
 --   ns.errorSink(message, stack) every error caught by ns.SafeCall
 ns.logSink = nil
 ns.errorSink = nil
 
-local function output(line)
-	if ns.logSink then pcall(ns.logSink, line) end
+local function sourceFor(moduleId)
+	if ns.DebugLog then return ns.DebugLog.SourceFor(moduleId) end
+	return "PathPack"
+end
+
+local function output(line, source)
+	if ns.logSink then pcall(ns.logSink, line, source) end
 	if ns.chatReady then
 		print(line)
 	else
@@ -45,32 +49,34 @@ end
 -- Raw chat line (no prefix) through the same path as Print: used by /pathpack status and help.
 ns.Output = output
 
--- ns:Diagnose(key, msg [, moduleId]): a one-time-per-session diagnosis line. Printed as a debug
--- line when debug messages are on; otherwise it still reaches the dev log (dev builds), if loaded.
+-- Debug and diagnosis lines go to the debug log only, never to chat; chat gets at most one pointer
+-- per session ("debug log updated — /pathpack debug").
+local function logDebug(msg, moduleId, tag)
+	if not ns.DebugLog then return end
+	ns.DebugLog.Add(sourceFor(moduleId), (tag or "") .. tostring(msg))
+	ns.DebugLog.Announce()
+end
+
+-- ns:Diagnose(key, msg [, moduleId]): a one-time-per-session diagnosis line in the debug log.
 local diagnosed = {}
 function ns:Diagnose(key, msg, moduleId)
 	if diagnosed[key] then return end
 	diagnosed[key] = true
-	if ns:IsDebugEnabled() then
-		PathPack:Debug(msg, moduleId)
-	elseif ns.logSink then
-		pcall(ns.logSink, "[PathPack diagnosis] " .. tostring(msg))
-	end
+	logDebug(msg, moduleId, "diagnosis: ")
 end
 
--- PathPack:Print(msg [, moduleId]) prints "PathPack: msg" or "PathPack (Priest): msg".
+-- PathPack:Print(msg [, moduleId]) prints "PathPack: msg" or "PathPack (Priest): msg" to chat
+-- (and the debug log).
 function PathPack:Print(msg, moduleId)
 	local prefix = PREFIX
 	if moduleId then prefix = prefix .. " |cffaaaaaa(" .. tostring(moduleId) .. ")|r" end
-	output(prefix .. ": " .. tostring(msg))
+	output(prefix .. ": " .. tostring(msg), sourceFor(moduleId))
 end
 
--- PathPack:Debug(msg [, moduleId]) prints a grey debug line. Toggle with /pathpack debug.
--- On by default in 0.x versions.
+-- PathPack:Debug(msg [, moduleId]) writes a debug line to the debug log (/pathpack debug). Source:
+-- "PathPack" for the core and the General module, "PathPack - <moduleId>" otherwise.
 function PathPack:Debug(msg, moduleId)
-	if not ns:IsDebugEnabled() then return end
-	local prefix = "|cff888888[PathPack debug" .. (moduleId and (" " .. tostring(moduleId)) or "") .. "]|r"
-	output(prefix .. " " .. tostring(msg))
+	logDebug(msg, moduleId)
 end
 
 ---------------------------------------------------------------------------

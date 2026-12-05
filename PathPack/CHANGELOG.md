@@ -6,13 +6,53 @@ Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pr
 ## [Unreleased]
 
 ### Added
+- **Unified debug log**, in every build: one copyable log for PathPack and every PathPack addon. It replaces the dev-build-only dev log.
+  - `/pathpack debug` (or `/pathpack log`, and the **Copy debug log** button in the settings footer, now in every build) opens it. `/pathpack debug <source>` opens it filtered.
+  - The window uses the settings widget kit and Expressway. It's movable, resizable (size saved per character), scrollable, and Escape closes it. Its body is a read-only plain-text box, so Ctrl+A / Ctrl+C work. Buttons: **Select all**, **Clear** (only the selected source while filtered), and a **Source** menu (All / PathPack / PathPack - UI / any source that has logged).
+  - Every copy starts with a header: PathPack and PathPack addon versions, `API_VERSION`, PathPack data versions, `WOW_PROJECT_ID`, client build, date and time, and the character display name ("Path Vexley · PvE ruleset" on WoW Forever).
+  - What it holds is what the dev log collected (every line PathPack prints, and every error caught by `SafeCall` with its stack) plus all debug and diagnosis lines.
+  - It keeps the newest 2000 lines in memory only (never in SavedVariables). It's listed on the settings Windows page as "Debug log".
+- Public API (additive; `API_VERSION` stays 2):
+  - `PathPack:DebugLog(source, text)` appends lines under a source name.
+  - `PathPack:OpenDebugLog([source])` opens the window, optionally filtered.
+  - `PathPack:AddDebugLogHeader(source, fn)` adds a PathPack addon's lines (e.g. schema versions) to the copy header.
+
 - **Window opacity slider** in the settings window's title bar, just left of the close button. It sets the **absolute background opacity** of the window and title-bar fills from 0% to 100% in 5% steps: 100% is fully solid and 0% is fully transparent, whatever alpha the theme preset's background has. The preset still sets the background color, and switching presets keeps the slider's value. Only the settings window is affected; other PathPack windows keep their preset background. Text, borders and widgets stay fully opaque, even at 0% (fully transparent background), so the window stays usable. Drag it, click it or use the mouse wheel on it. Hover it for "Window opacity" and the current value. Saved account-wide (`PathPackDB.settingsOpacity`, 0–100, default 100% = fully solid; out-of-range saved values are clamped) and applied whenever the window opens. `/pathpack status` (Interface) shows it.
 - `PathPack:RegisterSettingsPage(key, { label, order, build })` (additive; `API_VERSION` stays 2): other PathPack addons can add a page under **Interface** in the settings window, built with the settings widget kit. `PathPack:OpenSettings(key)` opens it. Used by PathPack - UI for its **UI Profiles** page.
 - Settings widget kit (`ns.SettingsKit`, as passed to `pageExtra` and `RegisterSettingsPage` builders): `createScrollArea(parent)` and `createSlider(parent, width, min, max, step, onChange)`.
+- **TTL History: filter chips.** The legend is now a row of toggle chips: Quests, Kills, Exploration, Other, Rested bonus and a new **Dead time** chip.
+  - Clicking a chip excludes that type, and clicking again includes it. An excluded chip is dimmed and struck through. The tooltip reads "Click to exclude/include …".
+  - The filter applies to every row's Played and XP/h, the sparkline bars (excluded XP is left out of bar heights and colors), both Sources bars, both tooltips, and the summary strip, which shows a **FILTERED** tag.
+  - While filtered, the summary's XP/hour is **XP / HOUR (FILTERED)**: included XP over included played time across this level and the 2 before it. TTL uses that rate, and the 5-level average uses filtered played time.
+  - Excluding an XP type removes its XP and its attributed time. Rested bonus removes only that XP. Dead time removes only dead time, which shows active time.
+  - The last of the four XP types can't be turned off ("At least one XP type must stay on.").
+  - A **Reset** link appears while anything is off.
+  - Saved account-wide in `PathPackDB.ttlHistory.exclude`.
+- **TTL History: time attribution and dead time.** Each level's played time is split by XP type. A gap between two XP events goes to the type of the event that ends it. The whole gap counts as **dead time** if it lasts at least the threshold. So do time flagged AFK (`PLAYER_FLAGS_CHANGED`) and the time from the last XP to logout; a `/reload` within 60 seconds isn't a logout. The gap open at a level-up goes to the new level's first XP type (within 30 played seconds, else Other). The live level's current gap becomes dead time once it reaches the threshold. Gaps are stored by length in minutes, so changing the threshold re-sorts all recorded levels at once. The rule is documented in `Features/TTLHistory.lua` and the README.
+- **TTL History: time-share bar.** A thin bar under each row's XP-share bar shows each type's share of played time, with dead time in a neutral gray. Hovering the Sources column shows XP, % of XP, time and % of time per type, the current gap, and time not attributed. Levels recorded before time tracking use an estimated breakdown (see the backfill entry).
+- **TTL History: time backfill for older levels.** Levels recorded before time tracking no longer show "—" for time. Their breakdown is estimated from the level's XP timeline (the per-minute buckets, or the 45 bars of older levels).
+  - Each slice with XP splits its own time by its XP per type. A run of empty slices is a gap that goes to the next slice's XP types, or to dead time when it's at least the threshold. The empty run after the last XP is dead time.
+  - Gaps are stored by length, so the dead-time threshold slider re-sorts estimated levels too. Accuracy is about one slice (1 minute, or 1/45 of the level).
+  - Estimated levels work like recorded ones for every chip, Played, XP/h, both Sources bars and the summary strip's averages. They show a small **est.** tag under Played, and the Sources tooltip says "Time breakdown estimated from the level's XP timeline (±1 slice)".
+  - The level that was live when time tracking arrived gets an estimate for its time before that only; its recorded time is kept.
+  - Computed once, the first time a level is shown after it closed, and saved in the record (`timeEst`, `estimated = true`). Recorded time data is never overwritten. Only a level with no XP timeline at all still shows "—".
+  - `/pathpack status` (Time To Level) counts closed levels with exact, estimated and no time breakdown.
+- Settings → General → Time To Level: a **Dead time threshold** slider (1–15 minutes, default 3, saved account-wide in `PathPackDB.ttlHistory.deadMinutes`).
+- Theme token `xp.dead` (#5c5c5c, the same in every preset).
+- `/pathpack status` (Time To Level): the live level's time per type (quests, kills, exploration, other, dead, open gap, not attributed, and AFK now), the window filter and the dead-time threshold.
+
+### Changed
+- `PathPackCharDB.ttlHistory` is version 2. Each record gets a `time` table, and the migration from version 1 runs on load. Levels closed before it keep no time data. The live level starts attributing time when tracking resumes, so its earlier time shows as "not attributed".
+- `PathPack:Debug` and diagnosis lines no longer print to chat; they go to the debug log. Source: "PathPack" for the core and General features, "PathPack - <module>" for packs (e.g. "PathPack - Priest"). Chat gets at most one line per session: "PathPack: debug log updated — /pathpack debug".
+- `/pathpack debug` opens the debug log instead of turning debug messages on or off. The old per-character `debug` flag in `PathPackCharDB` is ignored. `/pathpack status` shows the log's line count instead of "Debug messages: on/off".
+
+### Removed
+- `PathPack/Dev/DevLog.lua` and its `#@debug@` toc entry (replaced by `Core/DebugLog.lua`).
 
 ### Fixed
 - **Settings window scrolling.** The left navigation list had outgrown the window: with a page added under Interface (UI Profiles), the last row overlapped the footer ("Copy debug log" in dev builds). The nav list now sits in its own scroll area between the header and the footer, and the content pane scrolls too. Every page, including pages added with `RegisterSettingsPage`, scrolls inside the pane when it's taller than the pane. Pages don't need any changes: each page's height is measured from what it shows. A slim scrollbar in the theme's colors appears only when something overflows. Use the mouse wheel or drag the scrollbar. Switching pages starts the new page at the top.
 - `PathPack:OpenSettings(key)` (and so `/ppui`) scrolls the nav list so the selected page's row is visible.
+- **TTL History level column** showed a box instead of the arrow ("58 ▯ 59"): Expressway has no U+2192 (→). The old width check couldn't catch it, because a missing glyph still has a width. The column now reads "58 › 59" (U+203A, which Expressway has), and the row tooltips say "Level 58 to 59". Every non-ASCII character PathPack and PathPack - UI draw (·, —, –, ›) was checked against Expressway's character map; → was the only one missing.
 
 ## [0.5.0]
 

@@ -64,5 +64,5 @@ are above the drain amount.
 
 If the button doesn't gray out when it should, run `/pathpack status`. It shows the resolved spell ID,
 whether the game reports the spell as known, the tooltip text that was parsed, the drain amount, which
-bar types were found, which buttons hold the spell, how many overlays are shown, and the guard's state. With debug messages on (the
-default in 0.x), the spell ID, tooltip and drain are also printed once in chat after login.
+bar types were found, which buttons hold the spell, how many overlays are shown, and the guard's state. The spell ID, tooltip and drain
+are also written once to the debug log after login (`/pathpack debug`).

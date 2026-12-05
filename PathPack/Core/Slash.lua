@@ -3,7 +3,8 @@
 --   /pathpack status     print every module/feature and their debug status
 --   /pathpack buffs      open/close the group buff menu (Group Buffs feature)
 --   /pathpack reload     ReloadUI()
---   /pathpack debug      toggle debug messages
+--   /pathpack debug [source]  open the debug log (optionally filtered: /pathpack debug PathPack - UI);
+--                        /pathpack log is the same
 --   /pathpack help       list commands
 --   /pp                  same as /pathpack (only if no other addon claims /pp)
 --   /rl                  ReloadUI() (only if no other addon claims /rl)
@@ -17,7 +18,7 @@ ns.reloadSlashActive = false
 
 -- /pathpack status: every loaded module and feature, plus each feature's own GetStatus lines.
 local function printStatus()
-	PathPack:Print(("v%s status. Debug messages: %s."):format(tostring(PathPack.VERSION), ns:IsDebugEnabled() and "on" or "off"))
+	PathPack:Print(("v%s status. Debug log: %d lines (/pathpack debug)."):format(tostring(PathPack.VERSION), ns.DebugLog and ns.DebugLog.Count() or 0))
 	if #ns.moduleOrder == 0 then
 		ns.Output("  No PathPack modules are loaded.")
 		return
@@ -58,15 +59,16 @@ local function printStatus()
 end
 
 local function handleSlash(msg)
-	local cmd = strtrim(msg or ""):lower()
+	local raw = strtrim(msg or "")
+	local cmd, rest = raw:match("^(%S*)%s*(.-)$")
+	cmd = (cmd or ""):lower()
 	if cmd == "" or cmd == "show" or cmd == "config" or cmd == "settings" then
 		PathPack:ToggleSettings()
 	elseif cmd == "reload" or cmd == "rl" then
 		ReloadUI()
-	elseif cmd == "debug" then
-		local enabled = not ns:IsDebugEnabled()
-		ns:SetDebugEnabled(enabled)
-		PathPack:Print("Debug messages " .. (enabled and "on" or "off") .. ".")
+	elseif cmd == "debug" or cmd == "log" then
+		-- Optional source filter, matched case-insensitively against logged sources.
+		ns.DebugLog.Open(rest ~= "" and rest or nil)
 	elseif cmd == "status" then
 		printStatus()
 	elseif cmd == "buffs" or cmd == "buff" then
@@ -75,29 +77,20 @@ local function handleSlash(msg)
 		else
 			PathPack:Print("The group buff menu isn't loaded.")
 		end
-	--@debug@
-	elseif cmd == "log" and ns.DevLog then
-		ns.DevLog.Open()
-	--@end-debug@
 	else
 		PathPack:Print("v" .. tostring(PathPack.VERSION) .. " commands:")
 		ns.Output("  /pathpack" .. (ns.shortSlashActive and " (or /pp)" or "") .. " - open the settings window")
 		ns.Output("  /pathpack status - show every module and feature, with debug details")
 		ns.Output("  /pathpack buffs" .. (ns.shortSlashActive and " (or /pp buffs)" or "") .. " - open the group buff menu")
 		ns.Output("  /pathpack reload" .. (ns.reloadSlashActive and " (or /rl)" or "") .. " - reload the UI")
-		ns.Output("  /pathpack debug - toggle debug messages")
-		--@debug@
-		if ns.DevLog then
-			ns.Output("  /pathpack log" .. (ns.shortSlashActive and " (or /pp log)" or "") .. " - copy window with this session's PathPack log (dev build)")
-		end
-		--@end-debug@
+		ns.Output("  /pathpack debug" .. (ns.shortSlashActive and " (or /pp debug)" or "") .. " - open the debug log (copyable); /pathpack debug <source> filters it")
 		if not ns.shortSlashActive then ns.Output("  |cff888888/pp is used by another addon, so PathPack doesn't register it.|r") end
 		if not ns.reloadSlashActive then ns.Output("  |cff888888/rl is used by another addon, so PathPack doesn't register it.|r") end
 	end
 end
 
--- The registered entry point runs the handler through ns.SafeCall, so errors are logged (dev
--- builds) and still reach the default error handler.
+-- The registered entry point runs the handler through ns.SafeCall, so errors are logged (debug
+-- log) and still reach the default error handler.
 local function slashEntry(msg)
 	ns.SafeCall(handleSlash, msg)
 end

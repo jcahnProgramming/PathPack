@@ -12,7 +12,7 @@
 -- Listeners registered with Theme:OnChanged are called whenever a value changes, so open windows
 -- can re-read their tokens. Keep Get's name, arguments and return values stable.
 --
--- Status colors (buff.*), XP source colors (xp.*, 0.5.0) and danger colors are the same in every preset.
+-- Status colors (buff.*), XP source colors (xp.*, 0.5.0; xp.dead unreleased) and danger colors are the same in every preset.
 --
 -- Font: font.primary is LibSharedMedia-3.0's "Expressway" (registered by ElvUI) when available,
 -- otherwise the standard game font. ElvUI may register it after PathPack loads, so it is resolved
@@ -173,6 +173,7 @@ local DEFAULTS = {
 	["xp.exploration"]   = { kind = "color", value = hex("#b07cf0") },
 	["xp.other"]         = { kind = "color", value = hex("#8c8c8c") },
 	["xp.rested"]        = { kind = "color", value = hex("#6ad0c8") },
+	["xp.dead"]          = { kind = "color", value = hex("#5c5c5c") }, -- TTL History: dead time (unreleased)
 	-- Destructive actions (confirm strips, "Clear" buttons). Same in every preset.
 	["danger"]           = { kind = "color", value = hex("#e05a5a") },
 	["danger.soft"]      = { kind = "color", value = { 0.88, 0.35, 0.35, 0.16 } },
