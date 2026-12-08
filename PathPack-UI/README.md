@@ -78,12 +78,10 @@ tiny loader addon with no dependencies that sorts first (`!PathPackUI-Loader`).
 
 ## Local testing
 
-This addon lives in its own repo (`D:\Dev\PathPack-UI`), so `PathPack\scripts\link-addons.ps1` doesn't
-link it. Link it by hand once:
-
-```powershell
-New-Item -ItemType Junction -Path "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack-UI" -Target "D:\Dev\PathPack-UI"
-```
+This addon lives in the PathPack monorepo (`D:\Dev\PathPack\PathPack-UI`). The repo's
+`scripts\link-addons.ps1` junctions it into the WoW Forever AddOns folder together with the other
+addons; see [Local testing](../README.md#local-testing) in the repo README. Release zips are built
+from this folder's `.pkgmeta`; see [Packaging](../README.md#packaging).
 
 ## Roadmap
 
