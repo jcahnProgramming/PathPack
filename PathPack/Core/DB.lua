@@ -11,7 +11,10 @@
 --     played  = { total, wall, synced },           -- played-time clock at the last save (0.5.0)
 --     ttlRate = { ... },                           -- Time To Level rate state (0.5.0, TimeToLevel.lua)
 --     ttlHistory = { version, records = { ... } }, -- leveling history (0.5.0, TTLHistory.lua);
---                                                  -- version 2 (unreleased) adds record.time
+--                                                  -- version 2 (0.6.0) adds record.time
+--     soulstone = { expiresWall, appliedWall, caster, casterClass, spellId, savedWall } | nil,
+--                                                  -- the Soulstone on you, so a /reload keeps its
+--                                                  -- timer (0.6.0, Features/SoulstoneWatch.lua)
 --   }
 --
 -- PathPackDB (account-wide, 0.4.0):
@@ -20,7 +23,7 @@
 --     minimap = { hide, lock, minimapPos, showInCompartment },  -- LibDBIcon's db table
 --     modules = { [moduleId] = { [featureId] = true|false } },  -- features with storage = "account"
 --     ttlHistory = { exclude = { [kind] = true }, deadMinutes = 1..15 | nil },  -- TTL History window
---                      filter chips and the dead-time threshold (unreleased; nil = 3 min)
+--                      filter chips and the dead-time threshold (0.6.0; nil = 3 min)
 --     settingsOpacity = 0..100 | nil,   -- settings window absolute background opacity in percent
 --                                       -- (100 = fully solid; nil = 100)
 --   }
@@ -46,7 +49,7 @@ local function ensureAccountDB()
 	if type(PathPackDB.theme) ~= "string" then PathPackDB.theme = "dark" end
 	if type(PathPackDB.minimap) ~= "table" then PathPackDB.minimap = {} end
 	if type(PathPackDB.modules) ~= "table" then PathPackDB.modules = {} end
-	-- TTL History filter (unreleased): drop malformed values; the getters clamp the rest.
+	-- TTL History filter (0.6.0): drop malformed values; the getters clamp the rest.
 	local filter = PathPackDB.ttlHistory
 	if filter ~= nil and type(filter) ~= "table" then
 		PathPackDB.ttlHistory = nil

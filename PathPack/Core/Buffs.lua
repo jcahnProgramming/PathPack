@@ -116,6 +116,16 @@ function Buffs:CanReadAuras()
 	return canReadAuras()
 end
 
+-- The guard's combat flag is kept by the core at all times (0.6.0), not only while the Group Buffs
+-- engine runs: Soulstone Watch reads auras through this guard even when Group Buffs is off. The
+-- engine's own handlers below still set it too (same values).
+ns:On("PLAYER_REGEN_DISABLED", function() combatFlag = true end)
+ns:On("PLAYER_REGEN_ENABLED", function()
+	combatFlag = false
+	readErrorAt = nil
+end)
+if InCombatLockdown and InCombatLockdown() then combatFlag = true end -- loaded by a /reload in combat
+
 -- Buffs.HasAuraApi(apiName): the client has it (no call is made).
 function Buffs.HasAuraApi(apiName)
 	local get = AURA_APIS[apiName]
@@ -152,7 +162,7 @@ function Buffs.AuraCall(apiName, ...)
 		s.errors = s.errors + 1
 		readErrorAt = GetTime()
 		s.lastError = tostring(results[1])
-		ns:Diagnose("auraError:" .. apiName, ("Group Buffs: %s failed (%s); no aura API calls for %ds or until combat ends."):format(
+		ns:Diagnose("auraError:" .. apiName, ("Aura guard: %s failed (%s); no aura API calls for %ds or until combat ends."):format(
 			apiName, s.lastError, READ_RETRY), "General")
 		return false, s.lastError
 	end
@@ -1594,7 +1604,8 @@ end
 
 local function start()
 	running = true
-	combatFlag = (InCombatLockdown and InCombatLockdown()) and true or false -- events may have been missed while stopped
+	-- The core keeps combatFlag current (0.6.0); lockdown only adds to it here.
+	if InCombatLockdown and InCombatLockdown() then combatFlag = true end
 	readAura = getAuraReader()
 	for _, event in ipairs(EVENTS) do PathPack.SafeRegisterEvent(eventFrame, event) end
 	Buffs:RefreshDefinitions()

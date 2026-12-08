@@ -21,7 +21,7 @@ fully opaque, so even at 0% the window stays readable and usable. The list only 
 
 | Section | Pages |
 | --- | --- |
-| **General** | Time To Level, Group Buffs, Minimap Button |
+| **General** | Time To Level, Group Buffs, Soulstone Watch, Minimap Button |
 | **Race** | one group per race, e.g. **Undead** → Dark Sacrifice Guard. Hidden when no race feature applies to you. |
 | **Class** | one group per class pack, e.g. **Priest** → Fortitude, Divine Spirit, Shadow Protection, Inner Fire, Fear Ward. Packs for other classes appear greyed out as "Not available on this character". |
 | **Interface** | Appearance (theme presets), Windows (every PathPack window), and pages added by other PathPack addons, e.g. **UI Profiles** from PathPack - UI |
@@ -249,6 +249,64 @@ The game-drawn countdown is only used out of combat.
 If no class pack has registered buffs, or you know none of them, both windows stay quiet.
 `/pathpack status` says why.
 
+### Soulstone Watch (on by default)
+
+For every class, healers especially: know when a Soulstone is on you and when it drops off.
+
+- **Icon**: while a Soulstone is on you, a small icon shows its texture and the time left (`9:42`).
+  Hover it for the warlock who cast it (class-colored), the time left and when it was applied. Its
+  ring turns the warning color under the warning time. It's hidden when there's no soulstone. Drag
+  it to move it.
+- **Alerts** appear as a small toast next to the icon, with a sound if you want one. Nothing goes to chat.
+
+  | Alert | Text |
+  | --- | --- |
+  | Applied | "Soulstone on you — from Vexley", or "Soulstone refreshed by Vexley" on a reapply |
+  | Warning | "Soulstone: 1:00 left", at the warning time |
+  | Expired | "Soulstone expired" |
+  | Used / gone | "Soulstone used — you were resurrected", or "Soulstone gone" with the reason (removed early, you released your spirit, you took another resurrection) |
+
+- **How "used" is told apart**: the soulstone went away around your death, and you came back without
+  releasing your spirit. PathPack notices the self-resurrect call (`UseSoulstone` /
+  `C_DeathInfo.UseSelfResurrectOption`) when the game has one. Otherwise a revive in place with no
+  resurrect offer from anyone else counts as used. If it's gone within 3 seconds of its expiry, it
+  expired.
+
+The Soulstone Watch page in the settings has:
+
+- **Enabled**, then a switch for each alert (**Applied alert**, **Warning alert**, **Expired alert**,
+  **Used / gone alert**) and **Alert sound**.
+- **Warning time**: 0:15 to 3:00 (default 1:00).
+- **Icon scale**: 50% to 200% (the toasts follow it).
+- **Lock icon** (the same as Lock on the Windows page) and **Reset position**.
+- **Test**: shows a fake soulstone a little above the warning time, with its alerts, so you can place
+  the icon and see the warning and the expiry. Click it again (**Stop test**) to end it early.
+
+#### Detection
+
+Soulstone Resurrection is matched by spell ID: 20707, 20762, 20763, 20764 and 20765 (ranks 1 to
+5, from the Minor to the Major Soulstone). As a fallback it's matched by those spells' names, as the
+client gives them, so any client language works. On WoW Forever the buff lasts 10 minutes, so the
+timer is the last seen application + 10:00 (the aura's own expiry is used when it's readable,
+for example for a soulstone that was already on you at login). The timer survives `/reload`.
+
+#### In combat and encounters
+
+On this client, addons can't read auras in combat. During a boss encounter, the aura data can
+also be restricted (secret). Soulstone Watch handles that:
+
+- It keeps its own timer, so the countdown, the warning and the expiry keep working.
+- It uses what the game's aura-change events still say plainly. For example, a Soulstone applied
+  in combat is seen at once when that event's details are readable.
+- When it can't confirm the soulstone is still there, the icon shows a small **?**, and the tooltip
+  reads "Unconfirmed - will re-sync after combat".
+- When combat or the encounter ends, it re-reads the real aura. Then it catches a reapply it
+  missed ("Soulstone refreshed by …", marked "seen after combat"), or a soulstone that was used or is gone.
+
+The debug log (`/pathpack debug`) records at login which case applies on this client, and what the
+first combat and the first encounter actually showed. `/pathpack status` has a **Soulstone** line
+(active or not, time left, caster, confirmed or unconfirmed) and the details.
+
 ### Minimap Button (on by default)
 
 A round **PP** button on the minimap ring, tinted with the theme's accent color.
@@ -282,11 +340,11 @@ LibSharedMedia, otherwise the normal game font. `/pathpack status` shows which o
 ### Windows
 
 One row per PathPack window: Settings, Time To Level, TTL History, Group Buffs menu, Group Buffs
-timers and Debug log.
+timers, Soulstone Watch and Debug log.
 
 | Column | What it does |
 | --- | --- |
-| **Show** | Shows or hides the window. For Time To Level and the timer grid this is the same as the feature's switch. |
+| **Show** | Shows or hides the window. For Time To Level, the timer grid and Soulstone Watch this is the same as the feature's switch (the soulstone icon itself only appears while a Soulstone is on you). |
 | **Lock** | A locked window can't be dragged. |
 | **Tooltips** | Turns that window's hover tooltips on or off. This is the only tooltip setting. |
 | **Reset** | Moves that window back to its default position. |
@@ -427,7 +485,7 @@ How features are run:
 Other helpers on `PathPack`: `IsFeatureEnabled`, `SetFeatureEnabled`, `IsFeatureActive`,
 `IsModuleAvailable`, `OpenSettings`, `Print(msg, moduleId)`, `Debug(msg, moduleId)` (writes to
 the debug log; source "PathPack" for the core, "PathPack - <moduleId>" for a pack),
-`DebugLog(source, text)`, `OpenDebugLog([source])` and `AddDebugLogHeader(source, fn)` (unreleased,
+`DebugLog(source, text)`, `OpenDebugLog([source])` and `AddDebugLogHeader(source, fn)` (0.6.0,
 additive: see Debug log above; `fn()` returns lines for the copy header),
 `IsSecret(value)` (secret-value check, safe on clients without the API), and
 `SafeRegisterEvent(frame, event [, unit])` (won't error on event names this client lacks),
@@ -437,7 +495,7 @@ without breaking the caller; since 0.3.1).
 `PathPack.API_VERSION` is 2 since 0.3.0 (adds `RegisterBuffs` and `Panel`). Packs check
 `API_VERSION >= N` for the features they use.
 
-### Settings pages: `PathPack:RegisterSettingsPage` (unreleased, additive)
+### Settings pages: `PathPack:RegisterSettingsPage` (0.6.0, additive)
 
 An addon that needs a whole page of its own, not a feature page, adds one under **Interface**
 (after Appearance and Windows). PathPack - UI uses it for its UI Profiles page. `API_VERSION` stays
@@ -588,7 +646,7 @@ active preset (`Theme:SetPreset`), and the defaults (the Dark preset).
 | `xp.exploration` | color | #b07cf0: exploration XP |
 | `xp.other` | color | #8c8c8c: other XP |
 | `xp.rested` | color | #6ad0c8: rested bonus |
-| `xp.dead` | color | #5c5c5c: dead time (TTL History time bar, unreleased) |
+| `xp.dead` | color | #5c5c5c: dead time (TTL History time bar, 0.6.0) |
 | `danger` | color | #e05a5a: destructive actions (Clear, confirm strip border) |
 | `danger.soft` | color | the same red at 16% opacity: confirm strip background |
 
@@ -637,14 +695,14 @@ General features live in `PathPack/Features/`, one file per feature, listed in `
 the Core files. They register with the core's own module:
 `PathPack:RegisterFeature("General", { ... })`. Window state (position, lock, tooltips) is stored in
 `PathPackCharDB.frames[key]` (`settings`, `timeToLevel`, `ttlHistory`, `groupBuffsMenu`,
-`groupBuffsTimers`, `debugLog` (also its size: `w`, `h`)).
+`groupBuffsTimers`, `soulstoneWatch`, `debugLog` (also its size: `w`, `h`)).
 
 ## Saved variables
 
 | Variable | Scope | Holds |
 | --- | --- | --- |
-| `PathPackCharDB` | per character | feature on/off, feature options, window positions/locks/tooltips, and (0.5.0) the Time To Level data below |
-| `PathPackDB` | account-wide (0.4.0) | theme preset, minimap button (`hide`, `lock`, `minimapPos`), features with `storage = "account"`, settings window absolute background opacity (`settingsOpacity`, 0–100 percent, 100 = fully solid; unreleased), TTL History filter chips and dead-time threshold (`ttlHistory = { exclude, deadMinutes }`; unreleased) |
+| `PathPackCharDB` | per character | feature on/off, feature options, window positions/locks/tooltips, (0.5.0) the Time To Level data and (0.6.0) the Soulstone Watch data below |
+| `PathPackDB` | account-wide (0.4.0) | theme preset, minimap button (`hide`, `lock`, `minimapPos`), features with `storage = "account"`, settings window absolute background opacity (`settingsOpacity`, 0–100 percent, 100 = fully solid; 0.6.0), TTL History filter chips and dead-time threshold (`ttlHistory = { exclude, deadMinutes }`; 0.6.0) |
 
 Time To Level data in `PathPackCharDB` (0.5.0):
 
@@ -652,10 +710,17 @@ Time To Level data in `PathPackCharDB` (0.5.0):
 | --- | --- |
 | `played` | `{ total, wall, synced }`: the played-time clock at the last save, so the clock keeps running from it until the server answers |
 | `ttlRate` | the XP/hour state: `acc`, `accTime`, `trackStart` (played seconds), `norm`, `rate`, `gains`, `levelUps`, `level`, `savedPlayed`, `savedWall` |
-| `ttlHistory` | `{ version, records }`, one record per level (at most 70): `level`, `startPlayed`/`endPlayed` (played seconds), `startWall`/`endWall`, `xpToLevel`, `partial`, `startXP`, `totals` (quests, kills, exploration, other), `restedBonus`, `quests` (count, biggest, up to 200 turn-ins with name, XP and time), `kills` (count, XP per zone), `buckets` (XP per source per played minute), detected `sessions`. Records older than the newest 10 keep 45 pre-binned bars instead of per-minute buckets. Version 2 (unreleased) adds `time`: played seconds per XP type, binned by gap length in minutes (`bins`, `afkBins`), plus `logout` (dead time at logout), `cur` (last XP event), `from` (when time tracking began) and `pending` (the gap open at the level-up). Records from version 1 have no `time`; once closed they get `timeEst` (the backfill estimate, same `bins` / `logout` shape, plus `v` and `span`; `{ v, none = true }` when there's nothing to estimate from) and `estimated = true`. |
+| `ttlHistory` | `{ version, records }`, one record per level (at most 70): `level`, `startPlayed`/`endPlayed` (played seconds), `startWall`/`endWall`, `xpToLevel`, `partial`, `startXP`, `totals` (quests, kills, exploration, other), `restedBonus`, `quests` (count, biggest, up to 200 turn-ins with name, XP and time), `kills` (count, XP per zone), `buckets` (XP per source per played minute), detected `sessions`. Records older than the newest 10 keep 45 pre-binned bars instead of per-minute buckets. Version 2 (0.6.0) adds `time`: played seconds per XP type, binned by gap length in minutes (`bins`, `afkBins`), plus `logout` (dead time at logout), `cur` (last XP event), `from` (when time tracking began) and `pending` (the gap open at the level-up). Records from version 1 have no `time`; once closed they get `timeEst` (the backfill estimate, same `bins` / `logout` shape, plus `v` and `span`; `{ v, none = true }` when there's nothing to estimate from) and `estimated = true`. |
 | `options.General.timeToLevel.trackHistory` | the "Track level history" switch (`false` = off) |
 
 A busy level takes a few KB; `/pathpack status` shows an estimate.
+
+Soulstone Watch data in `PathPackCharDB` (0.6.0):
+
+| Key | Holds |
+| --- | --- |
+| `soulstone` | the Soulstone on you at the last save (logout, `/reload`, every change): `expiresWall`, `appliedWall`, `savedWall` (real time), `caster`, `casterClass`, `spellId`; `nil` when none. Restored if it hasn't expired yet. |
+| `options.General.soulstoneWatch` | `alertApplied`, `alertWarning`, `alertExpired`, `alertConsumed`, `sound` (switches), `warnSeconds` (15–180), `scale` (50–200 percent) |
 
 ## Embedded libraries
 

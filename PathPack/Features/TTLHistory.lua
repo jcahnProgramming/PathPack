@@ -26,7 +26,7 @@
 --     breakdown only of a record with neither `time` nor any XP timeline.
 -- At most 70 records are kept (oldest dropped first).
 --
--- Version 2 (unreleased) adds record.time. The migration bumps the version; records closed before it
+-- Version 2 (0.6.0) adds record.time. The migration bumps the version; records closed before it
 -- keep no time data, and the live record starts attributing time from the moment tracking resumes
 -- (time.from), so the time before that counts as "not attributed". Once closed, both get an estimated
 -- breakdown from their XP timeline (record.timeEst), computed lazily; no version bump is needed.
