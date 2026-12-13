@@ -3,6 +3,23 @@
 All notable changes to PathPack - Priest are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.7.0]
+
+### Added
+- **Prayer of Mending Tracker** (on by default; settings: **Class → Priest → PoM Tracker**). A small movable frame shows who has your Prayer of Mending: the icon, the holder's name (class-colored), a countdown bar with seconds left on the current jump, and the charges left ("3/5"). It only runs while you know Prayer of Mending (the 31-point Holy talent). Learning or unlearning it (talents, respec) turns it on or off without a `/reload`.
+  - **Every rank**: the cast and buff spell IDs are built at load from the spellbook (by the spell's localized name) plus known PoM IDs from other clients. Buff IDs seen on a real aura are added too.
+  - **Cast tracking** (always on, works in combat): your own cast (`UNIT_SPELLCAST_SENT` for the target, `UNIT_SPELLCAST_SUCCEEDED` for the spell) starts a 30-second countdown on PathPack's own clock. A new cast replaces the old PoM. A secret target name is still shown (the game draws it) but never compared.
+  - **Aura reconciliation** (whenever aura data is readable: out of combat, outside encounters): you and your party or raid are scanned for your PoM buff. The real holder, time left and charges replace the cast estimate. A PoM put on the tank before the pull is shown exactly, jumps included. Rescans run after combat, after encounters, on roster changes, on `UNIT_AURA` out of combat, and right after a cast.
+  - **In-combat jumps** (best effort): aura APIs can't be called in combat on Forever, so the tracker reads the `UNIT_AURA` event payload instead. If the game gives a readable PoM from you landing on a group member, the tracker follows the jump and restarts the 30-second clock. A secret charge count is shown through the game without being read. Whether this works on your client is detected during play and shown in `/pathpack status`.
+  - **Display states**: confirmed (normal), estimated (in combat on PathPack's own clock: dimmer, with "~" before the seconds), unconfirmed (the clock ran out in combat without confirmation: gray "PoM: last on <name>" + "unconfirmed" until your next cast or the rescan after combat), hidden (nothing out).
+  - **Options**: Always show frame (off), Show charges (on), Lock frame (on), and a Scale slider (50–200%) plus a Reset position button on the feature's page. The frame shows while unlocked, so it can be placed. It's also listed on the **Windows** page.
+  - A `/reload` mid-chain keeps the PoM (estimated until the next aura read).
+  - `/pathpack status` shows the PoM line, which tracking tier is active now (1 cast timer, 2 aura scan, 3 combat payload), whether tier 3 was detected as supported, payload counters, the resolved spell IDs and the known check.
+- Needs PathPack 0.4.0 or newer (feature options). Older cores print a message and skip only this feature. The scale slider needs PathPack 0.5.0.
+
+### Changed
+- Saved settings are additive: the new options get their defaults, and nothing existing changes. The tracker's options are saved per character under `PathPackCharDB.options.Priest.pomTracker`, and its frame position and lock under `PathPackCharDB.frames.priestPomTracker`.
+
 ## [0.6.0]
 
 ### Changed

@@ -11,6 +11,29 @@ other classes the Priest group is greyed out as "Not available on this character
 
 ## Features
 
+### Prayer of Mending Tracker (on by default; settings: Class → Priest → PoM Tracker)
+
+A small frame that shows where your Prayer of Mending is: its icon, who has it (class-colored), a bar with
+the seconds left on the current jump, and the charges left (for example `3/5`). It only runs while you
+know Prayer of Mending, the 31-point Holy talent. If you respec away from it, the frame goes away; learn
+it again and it comes back without a `/reload`.
+
+How it knows:
+
+- **Your cast**: casting PoM starts a 30-second countdown on PathPack's own clock. A new cast replaces the
+  old one (one PoM per priest). This always works, in combat too.
+- **The real buff, whenever the game lets addons read it** (out of combat and outside boss encounters):
+  your group is scanned for your PoM. The real holder, time left and charges replace the estimate. A PoM you
+  put on the tank before the pull, and its jumps, are shown exactly.
+- **In combat**, addons can't read other players' buffs on WoW Forever. The tracker keeps counting on its
+  own clock and shows it dimmer with a `~` before the seconds. If the game's aura events say where PoM
+  jumped, the tracker follows it. When the 30 seconds run out in combat without confirmation, it shows
+  "PoM: last on <name> — unconfirmed" in gray until your next cast or the rescan after combat.
+
+Options: Always show frame (off), Show charges (on), Lock frame (on), Scale (50–200%), Reset position.
+Unlock the frame to drag it. It stays visible while unlocked. `/pathpack status` shows which tracking tier is
+active right now and whether in-combat jump tracking works on your client.
+
 ### Group buffs (needs PathPack 0.3.0 or newer)
 
 PathPack - Priest gives PathPack's buff menu (`/pathpack buffs`) and buff timer window these

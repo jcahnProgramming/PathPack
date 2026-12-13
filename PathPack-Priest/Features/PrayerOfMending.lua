@@ -1,0 +1,1497 @@
+-- Prayer of Mending Tracker (0.7.0)
+--
+-- Shows where your Prayer of Mending (PoM) is: the holder, the time left on the current jump and
+-- the charges (jumps) left. On WoW Forever PoM is the 31-point Holy talent. It sits on one group
+-- member, heals them the next time they take damage or get a direct heal, then jumps to another
+-- group member within 20 yards. Up to 5 jumps; each jump resets the 30 s duration. One PoM per
+-- priest: a new cast replaces the old one wherever it is.
+--
+-- Spells (no Forever data was available for PoM): the cast IDs and the buff IDs are built at runtime.
+--   * Seeds: known PoM IDs from other clients (cast 33076 48112 48113 401859, buff 41635 48110 48111
+--     401877). Only those that exist on this client count.
+--   * The localized PoM name, read from the client for any seed that exists ("Prayer of Mending" if
+--     none does), and C_Spell.GetSpellInfo(name) for the ID the client knows under that name.
+--   * A spellbook scan: every known, non-passive entry with that name (every rank).
+--   * Buff IDs found by name on a real aura (out of combat) are added to the buff set and logged.
+--   The tracker only runs while one of the cast IDs is known (re-checked on spell and talent changes).
+--
+-- Tracking tiers (chosen at runtime; /pathpack status says which one is active)
+--   1. Cast: UNIT_SPELLCAST_SENT (target name) + UNIT_SPELLCAST_SUCCEEDED (spell ID). A PoM cast
+--      starts our own 30 s clock (GetTime(), plain arithmetic, never on aura data). A secret target
+--      name is kept as is and only ever passed to FontString:SetText. A new cast resets everything.
+--   2. Aura scan: whenever aura reads are allowed (out of combat, no encounter, no recent aura API
+--      error), "player" and the party/raid units are scanned for the PoM buff cast by you
+--      (HELPFUL|PLAYER filter + sourceUnit check). Holder, expirationTime and applications/charges
+--      (jumps left) replace the cast guess. Runs on PLAYER_REGEN_ENABLED, ENCOUNTER_END,
+--      GROUP_ROSTER_UPDATE, UNIT_AURA for group units while out of combat, and shortly after a cast.
+--   3. Combat payload (best effort): aura APIs can't be called in combat on Forever (the core found
+--      every one, including C_UnitAuras.GetAuraDuration, erroring with "Auras cannot be accessed
+--      when secret while tainted"), so this tier never calls one. It reads the UNIT_AURA payload
+--      (updateInfo.addedAuras / removedAuraInstanceIDs) for group units in combat:
+--        * an added aura whose spellId or name is plain and matches PoM, with a plain sourceUnit that
+--          is you (or a plain isFromPlayerOrPlayerPet = true), is a jump: the event's unit is the new
+--          holder and our clock restarts at 30 s from that moment (each jump resets the duration);
+--        * a plain applications/charges count is used; a secret one is passed to FontString:SetText
+--          (never read);
+--        * our plain auraInstanceID in a plain removedAuraInstanceIDs list on the holder means it
+--          left that unit (jumped, or used up / expired).
+--      Whether the payload is readable enough is detected per session and shown in status:
+--      "supported" after the first PoM jump seen this way in combat, "not supported" when combat
+--      payloads on group units had secret lists or identities while a PoM was out and none matched.
+--
+-- Display states: active (confirmed), active (estimated: our clock only, dimmer text and "~"),
+-- unconfirmed (our clock ran out in combat: "PoM: last on <name>" + "unconfirmed", gray, until the
+-- next cast or the after-combat rescan), hidden (nothing out; unless "Always show" is on or the frame
+-- is unlocked for moving).
+--
+-- Secret values: every value read from an event payload, aura or unit API is checked with
+-- PathPack.IsSecret before any comparison, arithmetic or branch. Secret values only go into
+-- FontString:SetText. No combat log, no secure frames, no protected actions.
+--
+-- Saved (per character, through the core): options in PathPackCharDB.options.Priest.pomTracker
+-- (alwaysShow, showCharges, scale, lockDefaulted, saved = the PoM out at logout so a /reload keeps
+-- the timer; written at logout / reload only); frame position and lock in PathPackCharDB.frames.priestPomTracker.
+local _, ns = ...
+if not ns.ok then return end
+
+local PathPack = ns.PathPack
+local MODULE_ID = ns.MODULE_ID
+
+-- Needs the Panel and Theme (API 2) and feature options (PathPack 0.4.0).
+if (PathPack.API_VERSION or 0) < 2 or type(PathPack.Panel) ~= "table" or type(PathPack.Theme) ~= "table"
+	or type(PathPack.GetFeatureOption) ~= "function" or type(PathPack.SetFeatureOption) ~= "function" then
+	PathPack:Print(("The Prayer of Mending Tracker needs PathPack 0.4.0 or newer (you have %s). Update PathPack to get it; Dark Sacrifice Guard and the buffs still work."):format(
+		tostring(PathPack.VERSION or "?")), MODULE_ID)
+	return
+end
+
+local Panel = PathPack.Panel
+local Theme = PathPack.Theme
+local IsSecret = PathPack.IsSecret
+local protect = PathPack.Protect or function(fn) return fn end
+
+local FEATURE_ID = "pomTracker"
+local PANEL_KEY = "priestPomTracker"
+
+local DURATION = 30                -- seconds per jump
+local MAX_CHARGES = 5              -- jumps per cast
+local CAST_SEEDS = { 33076, 48112, 48113, 401859 }
+local BUFF_SEEDS = { 41635, 48110, 48111, 401877 }
+local FALLBACK_NAME = "Prayer of Mending"
+local FALLBACK_ICON = "Interface\\Icons\\Spell_Holy_PrayerOfMendingtga"
+
+local SENT_WINDOW = 5              -- a SUCCEEDED this long after a SENT uses that SENT's target
+local CAST_GRACE = 1.5             -- an aura scan finding nothing this soon after a cast is ignored
+local CONFIRM_DELAYS = { 0.3, 1.0 } -- aura scans after a cast (out of combat)
+local RESYNC_DELAYS = { 0.2, 1.0 } -- aura scans after combat / an encounter (lockdown can outlast the event)
+local SCAN_DELAY = 0.1             -- UNIT_AURA bursts are coalesced
+local SPELL_DELAY = 0.2            -- spell/talent event bursts are coalesced
+local READ_RETRY = 10              -- no aura API calls this long after one errored
+local MAX_AURAS = 40
+local EXPIRE_SLACK = 0.5
+
+local SCALE_MIN, SCALE_MAX, SCALE_STEP, SCALE_DEFAULT = 50, 200, 5, 100
+local FRAME_W, FRAME_H = 196, 38
+local ICON_SIZE = 32
+local PAD = 3
+local BAR_H = 8
+local DEFAULT_POINT = { "CENTER", "CENTER", 0, -170 }
+
+local floor, ceil, max, min = math.floor, math.ceil, math.max, math.min
+
+local running = false   -- feature enabled (OnEnable .. OnDisable)
+local known = false     -- the player knows PoM
+local eventFrame = CreateFrame("Frame")
+local frame
+
+-- Current PoM (nil = none known). Times are GetTime().
+--   holderRaw    name as received (may be secret; display only)
+--   holderPlain  plain name or nil
+--   holderUnit   plain unit token or nil
+--   holderClass  plain class file or nil
+--   expiresAt    plain number (our clock, or the aura's plain expirationTime)
+--   charges      plain number or nil; chargesRaw: secret count (display only)
+--   basis        "cast" | "aura" | "payload" | "saved"
+--   confirmedAt  when an aura (scan or payload) last confirmed it
+--   castAt       when the cast that made it succeeded
+--   instanceID   plain auraInstanceID or nil
+--   unconfirmed  true: our clock ran out while aura data was restricted
+--   holderLost   true: it left the holder in combat and the new holder wasn't seen
+local pom
+
+local combatFlag = false
+local combatStartedAt
+local encounter = false
+local readErrorAt
+local lastSent          -- { targetRaw, targetPlain, castGUID (plain or nil), spellID (plain or nil), at }
+
+local diag = {
+	castIDs = {}, buffIDs = {}, name = FALLBACK_NAME, nameFrom = "fallback", knownVia = nil,
+	scans = 0, blockedScans = 0, lastScan = nil, lastScanResult = "not scanned yet",
+	auraErrors = 0, lastAuraError = nil,
+	casts = 0, castSecret = 0, sentSecretTarget = 0,
+	-- Tier 3 detection (combat UNIT_AURA payloads on group units)
+	payloadEvents = 0, payloadSecretInfo = 0, payloadSecretList = 0,
+	addedReadable = 0, addedSecretIdentity = 0, addedSecretSource = 0,
+	removedReadable = 0, removedSecret = 0,
+	pomJumpsSeen = 0, pomRemovalsSeen = 0, chargesSecretShown = 0,
+	tier3 = "unknown",      -- "supported" | "unsupported" | "unknown"
+	tier3Why = "no combat UNIT_AURA payload seen yet with a PoM out",
+	lastTier = nil,
+}
+
+local logged = {}
+local function log(text) PathPack:Debug("PoM Tracker: " .. tostring(text), MODULE_ID) end
+local function logOnce(key, text)
+	if logged[key] then return end
+	logged[key] = true
+	log(text)
+end
+
+---------------------------------------------------------------------------
+-- Small helpers (secret-safe)
+---------------------------------------------------------------------------
+local function plain(value)
+	if value == nil or IsSecret(value) then return nil end
+	return value
+end
+
+local function safeValue(fn, ...)
+	if type(fn) ~= "function" then return nil end
+	local ok, value = pcall(fn, ...)
+	if not ok or IsSecret(value) then return nil end
+	return value
+end
+
+-- t[key] as it is (secret or not); nil when it can't be read.
+local function rawField(t, key)
+	if t == nil or IsSecret(t) or type(t) ~= "table" then return nil end
+	local ok, value = pcall(function() return t[key] end)
+	if not ok then return nil end
+	return value
+end
+
+-- t[key] if plain; second result true when it exists but is secret (or unreadable).
+local function plainField(t, key)
+	if t == nil or IsSecret(t) or type(t) ~= "table" then return nil, true end
+	local ok, value = pcall(function() return t[key] end)
+	if not ok then return nil, true end
+	if IsSecret(value) then return nil, true end
+	return value, false
+end
+
+local function isSecretTable(t)
+	if IsSecret(t) then return true end
+	if type(issecrettable) == "function" then
+		local ok, secret = pcall(issecrettable, t)
+		if ok and secret == true then return true end
+	end
+	return false
+end
+
+-- A plain table copy of a payload list, or nil + "secret" | "absent".
+local function plainList(list)
+	if list == nil then return nil, "absent" end
+	if isSecretTable(list) or type(list) ~= "table" then return nil, "secret" end
+	local out, secret = {}, false
+	local ok = pcall(function()
+		for i, v in ipairs(list) do
+			if IsSecret(v) then secret = true end
+			out[i] = v
+		end
+	end)
+	if not ok or secret then return nil, "secret" end
+	return out, "readable"
+end
+
+local function inCombat()
+	return combatFlag or (InCombatLockdown and InCombatLockdown()) and true or false
+end
+
+local function isGroupUnit(unit)
+	if type(unit) ~= "string" or IsSecret(unit) then return false end
+	return unit == "player" or unit:match("^party%d$") ~= nil or unit:match("^raid%d+$") ~= nil
+end
+
+local function groupUnits()
+	local units = { "player" }
+	if IsInRaid and IsInRaid() then
+		local n = safeValue(GetNumGroupMembers) or 0
+		for i = 1, min(n, 40) do units[#units + 1] = "raid" .. i end
+	else
+		local n = (GetNumSubgroupMembers and safeValue(GetNumSubgroupMembers)) or 0
+		for i = 1, min(n, 4) do units[#units + 1] = "party" .. i end
+	end
+	return units
+end
+
+local function unitName(unit)
+	local ok, name = pcall(UnitName, unit)
+	if not ok then return nil, nil end
+	if IsSecret(name) then return nil, name end
+	if type(name) ~= "string" or name == "" or name == UNKNOWNOBJECT then return nil, nil end
+	return name, name
+end
+
+local function unitClass(unit)
+	if not unit then return nil end
+	local ok, _, classFile = pcall(UnitClass, unit)
+	if ok and type(classFile) == "string" and not IsSecret(classFile) then return classFile end
+	return nil
+end
+
+local function stripRuleset(name)
+	-- Forever has no rulesets in names, but a "Name-Something" from another client generation is cut.
+	return (name:gsub("%-.*$", ""))
+end
+
+-- Group unit whose plain name is `name`, or nil.
+local function unitByName(name)
+	if type(name) ~= "string" or name == "" then return nil end
+	name = stripRuleset(name)
+	for _, unit in ipairs(groupUnits()) do
+		local n = unitName(unit)
+		if n and n == name then return unit end
+	end
+	return nil
+end
+
+local function classColor(classFile)
+	if type(classFile) ~= "string" then return nil end
+	local color
+	if C_ClassColor and C_ClassColor.GetClassColor then
+		local ok, c = pcall(C_ClassColor.GetClassColor, classFile)
+		if ok and type(c) == "table" then color = c end
+	end
+	color = color or (RAID_CLASS_COLORS and RAID_CLASS_COLORS[classFile])
+	if color and type(color.r) == "number" then return color.r, color.g, color.b end
+	return nil
+end
+
+-- Theme color with a fallback (older cores may not have every token).
+local function themeColor(token, r, g, b, a)
+	local tr, tg, tb, ta = Theme:Get(token)
+	if type(tr) == "number" then return tr, tg, tb, ta or 1 end
+	return r, g, b, a or 1
+end
+
+local function formatSeconds(left)
+	left = max(0, left)
+	if left >= 10 then return ("%d"):format(ceil(left - 0.001)) end
+	return ("%.1f"):format(left)
+end
+
+---------------------------------------------------------------------------
+-- Spells: ID sets, name, known check
+---------------------------------------------------------------------------
+local castIDs, buffIDs = {}, {}
+local pomName = FALLBACK_NAME
+local nameCache = {}  -- [spellID] = true/false
+
+local function spellName(spellID)
+	if C_Spell and C_Spell.GetSpellName then
+		local name = safeValue(C_Spell.GetSpellName, spellID)
+		if type(name) == "string" and name ~= "" then return name end
+	end
+	if GetSpellInfo then
+		local name = safeValue(GetSpellInfo, spellID)
+		if type(name) == "string" and name ~= "" then return name end
+	end
+	return nil
+end
+
+local function spellTexture(spellID)
+	if C_Spell and C_Spell.GetSpellTexture then
+		local texture = safeValue(C_Spell.GetSpellTexture, spellID)
+		if texture then return texture end
+	end
+	if GetSpellTexture then
+		local texture = safeValue(GetSpellTexture, spellID)
+		if texture then return texture end
+	end
+	return nil
+end
+
+local function idByName(name)
+	if C_Spell and C_Spell.GetSpellInfo then
+		local ok, info = pcall(C_Spell.GetSpellInfo, name)
+		if ok and type(info) == "table" and not IsSecret(info) then
+			local id = plain(info.spellID)
+			if type(id) == "number" then return id end
+		end
+	elseif GetSpellInfo then
+		local ok, _, _, _, _, _, _, id = pcall(GetSpellInfo, name)
+		if ok and type(id) == "number" and not IsSecret(id) then return id end
+	end
+	return nil
+end
+
+-- Known, non-passive spellbook entries named `name` (every rank).
+local function scanSpellbook(name)
+	local found = {}
+	if C_SpellBook and C_SpellBook.GetNumSpellBookSkillLines and C_SpellBook.GetSpellBookSkillLineInfo
+		and C_SpellBook.GetSpellBookItemInfo then
+		local bank = (Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player) or 0
+		local futureType = Enum and Enum.SpellBookItemType and Enum.SpellBookItemType.FutureSpell
+		for line = 1, C_SpellBook.GetNumSpellBookSkillLines() or 0 do
+			local info = C_SpellBook.GetSpellBookSkillLineInfo(line)
+			if info and info.itemIndexOffset and info.numSpellBookItems then
+				for slot = info.itemIndexOffset + 1, info.itemIndexOffset + info.numSpellBookItems do
+					local item = C_SpellBook.GetSpellBookItemInfo(slot, bank)
+					local id, itemName = item and plain(item.spellID), item and plain(item.name)
+					if type(id) == "number" and itemName == name
+						and (futureType == nil or plain(item.itemType) ~= futureType) and not plain(item.isPassive) then
+						found[id] = true
+					end
+				end
+			end
+		end
+	elseif GetNumSpellTabs and GetSpellTabInfo and GetSpellBookItemName and GetSpellBookItemInfo then
+		local bookType = BOOKTYPE_SPELL or "spell"
+		for tab = 1, GetNumSpellTabs() do
+			local _, _, offset, numSlots = GetSpellTabInfo(tab)
+			for slot = (offset or 0) + 1, (offset or 0) + (numSlots or 0) do
+				local itemType, id = GetSpellBookItemInfo(slot, bookType)
+				if itemType == "SPELL" and type(id) == "number" and GetSpellBookItemName(slot, bookType) == name then
+					found[id] = true
+				end
+			end
+		end
+	end
+	return found
+end
+
+local KNOWN_APIS = {
+	{ "IsPlayerSpell", function() return IsPlayerSpell end },
+	{ "IsSpellKnownOrOverridesKnown", function() return IsSpellKnownOrOverridesKnown end },
+	{ "IsSpellKnown", function() return IsSpellKnown end },
+	{ "C_SpellBook.IsSpellKnown", function() return C_SpellBook and C_SpellBook.IsSpellKnown end },
+}
+
+local function isKnownID(spellID)
+	for _, api in ipairs(KNOWN_APIS) do
+		local fn = api[2]()
+		if type(fn) == "function" then
+			local ok, result = pcall(fn, spellID)
+			if ok and not IsSecret(result) and result then return true, api[1] end
+		end
+	end
+	return false, nil
+end
+
+-- Rebuilds the ID sets and the known flag. Returns the new known flag.
+local function resolveSpells()
+	-- Name: from the first seed that exists on this client.
+	pomName, diag.nameFrom = FALLBACK_NAME, "fallback (no seed ID exists here)"
+	for _, list in ipairs({ CAST_SEEDS, BUFF_SEEDS }) do
+		for _, id in ipairs(list) do
+			local name = spellName(id)
+			if name then
+				pomName, diag.nameFrom = name, "spell " .. id
+				break
+			end
+		end
+		if diag.nameFrom ~= "fallback (no seed ID exists here)" then break end
+	end
+
+	local cast, buff = {}, {}
+	for _, id in ipairs(CAST_SEEDS) do
+		if spellName(id) then cast[id] = true end
+	end
+	for _, id in ipairs(BUFF_SEEDS) do
+		if spellName(id) then buff[id] = true end
+	end
+	for id in pairs(buffIDs) do buff[id] = true end -- learned from auras this session
+	local byName = idByName(pomName)
+	if byName then cast[byName] = true end
+	local ok, book = pcall(scanSpellbook, pomName)
+	if not ok then
+		log("spellbook scan failed: " .. tostring(book))
+		book = {}
+	end
+	for id in pairs(book) do cast[id] = true end
+
+	local isKnown, via = false, nil
+	if next(book) then
+		isKnown, via = true, "spellbook"
+	else
+		for id in pairs(cast) do
+			local k, api = isKnownID(id)
+			if k then isKnown, via = true, api .. " (" .. id .. ")" break end
+		end
+	end
+
+	castIDs, buffIDs = cast, buff
+	wipe(nameCache)
+	diag.name, diag.knownVia = pomName, via
+	local function sorted(set)
+		local list = {}
+		for id in pairs(set) do list[#list + 1] = id end
+		table.sort(list)
+		return list
+	end
+	diag.castIDs, diag.buffIDs = sorted(cast), sorted(buff)
+	return isKnown
+end
+
+-- Is this (plain) spell ID a PoM cast? Any rank, by ID set or by name.
+local function isPoMSpell(spellID)
+	if type(spellID) ~= "number" then return false end
+	if castIDs[spellID] then return true end
+	local cached = nameCache[spellID]
+	if cached ~= nil then return cached end
+	local name = spellName(spellID)
+	if name == nil then return false end
+	nameCache[spellID] = (name == pomName)
+	return nameCache[spellID]
+end
+
+-- Is this aura (by plain spellId / name) a PoM buff? Learns new buff IDs matched by name.
+local function isPoMAura(spellId, name)
+	if type(spellId) == "number" and (buffIDs[spellId] or castIDs[spellId]) then return true, "spell ID" end
+	if type(name) == "string" and name == pomName then
+		if type(spellId) == "number" and not buffIDs[spellId] then
+			buffIDs[spellId] = true
+			diag.buffIDs[#diag.buffIDs + 1] = spellId
+			log(("learned PoM buff spell ID %d (matched by name \"%s\")."):format(spellId, name))
+		end
+		return true, "name"
+	end
+	return false, nil
+end
+
+local function pomTexture()
+	for id in pairs(castIDs) do
+		local tex = spellTexture(id)
+		if tex then return tex end
+	end
+	return FALLBACK_ICON
+end
+
+---------------------------------------------------------------------------
+-- Options
+---------------------------------------------------------------------------
+local function option(key)
+	return PathPack:GetFeatureOption(MODULE_ID, FEATURE_ID, key)
+end
+
+local function setRaw(key, value)
+	-- Keys not listed in `options` are stored as is by the core (per character).
+	PathPack:SetFeatureOption(MODULE_ID, FEATURE_ID, key, value)
+end
+
+local function getScale()
+	local v = tonumber(option("scale"))
+	if not v then return SCALE_DEFAULT end
+	return max(SCALE_MIN, min(SCALE_MAX, floor(v / SCALE_STEP + 0.5) * SCALE_STEP))
+end
+
+---------------------------------------------------------------------------
+-- Aura guard: the only place this file calls an aura API.
+---------------------------------------------------------------------------
+local function restrictionState(which)
+	local get = C_RestrictedActions and C_RestrictedActions.GetAddOnRestrictionState
+	local enum = Enum and Enum.AddOnRestrictionType
+	if type(get) ~= "function" or type(enum) ~= "table" or enum[which] == nil then return nil end
+	local ok, state = pcall(get, enum[which])
+	if not ok or IsSecret(state) or type(state) ~= "number" then return nil end
+	return state
+end
+
+-- Returns allowed, reason.
+local function canReadAuras()
+	if combatFlag then return false, "combat" end
+	if InCombatLockdown and InCombatLockdown() then return false, "combat lockdown" end
+	if encounter then
+		local state = restrictionState("Encounter")
+		if state == nil or state > 0 then return false, "encounter" end
+	end
+	if readErrorAt and (GetTime() - readErrorAt) < READ_RETRY then return false, "cooldown after an aura API error" end
+	return true, nil
+end
+
+-- Reads one helpful aura cast by the player. Returns ok, aura-table-or-nil.
+local function readAura(unit, index)
+	if not canReadAuras() then return false, "blocked" end
+	local ok, a, b, c, d, e, f, g, h, i, j
+	if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+		ok, a = pcall(C_UnitAuras.GetAuraDataByIndex, unit, index, "HELPFUL|PLAYER")
+		if ok then return true, a end
+	elseif UnitAura then
+		ok, a, b, c, d, e, f, g, h, i, j = pcall(UnitAura, unit, index, "HELPFUL|PLAYER")
+		if ok then
+			if a == nil then return true, nil end
+			-- name, icon, count, dispelType, duration, expirationTime, source, isStealable, shouldConsolidate, spellId
+			return true, { name = a, icon = b, applications = c, duration = e, expirationTime = f, sourceUnit = g, spellId = j }
+		end
+	else
+		return false, "no aura API"
+	end
+	diag.auraErrors = diag.auraErrors + 1
+	diag.lastAuraError = tostring(a)
+	readErrorAt = GetTime()
+	logOnce("auraError", ("aura API failed (%s); no aura reads for %ds or until combat ends."):format(tostring(a), READ_RETRY))
+	return false, tostring(a)
+end
+
+-- Is the aura's source the player? true / false / nil (unknown: secret or missing).
+local function auraFromPlayer(aura)
+	local source, secret = plainField(aura, "sourceUnit")
+	if type(source) == "string" then
+		local same = safeValue(UnitIsUnit, source, "player")
+		if same ~= nil then return same and true or false end
+	end
+	local fromPlayer, fpSecret = plainField(aura, "isFromPlayerOrPlayerPet")
+	if type(fromPlayer) == "boolean" then return fromPlayer end
+	if secret or fpSecret then return nil end
+	return nil
+end
+
+-- Plain charges (jumps left) from an aura; or nil + the secret raw value for display.
+local function auraCharges(aura)
+	local secretRaw
+	for _, key in ipairs({ "applications", "charges" }) do
+		local raw = rawField(aura, key)
+		if raw ~= nil then
+			if IsSecret(raw) then
+				secretRaw = secretRaw or raw
+			elseif type(raw) == "number" and raw > 0 then
+				return raw, nil
+			end
+		end
+	end
+	return nil, secretRaw
+end
+
+---------------------------------------------------------------------------
+-- Saving across /reload
+---------------------------------------------------------------------------
+local function save()
+	if not pom or pom.unconfirmed then
+		setRaw("saved", nil)
+		return
+	end
+	local left = pom.expiresAt - GetTime()
+	if left <= 0 then
+		setRaw("saved", nil)
+		return
+	end
+	setRaw("saved", {
+		expiresWall = time() + left,
+		holder = pom.holderPlain,
+		holderClass = pom.holderClass,
+		charges = pom.charges,
+		maxCharges = pom.maxCharges,
+		savedWall = time(),
+	})
+end
+
+local function restoreSaved()
+	local saved = option("saved")
+	if type(saved) ~= "table" or type(saved.expiresWall) ~= "number" then return false end
+	setRaw("saved", nil)
+	local left = saved.expiresWall - time()
+	if left <= 0 or left > DURATION + 2 then return false end
+	local holder = type(saved.holder) == "string" and saved.holder or nil
+	pom = {
+		holderRaw = holder, holderPlain = holder, holderUnit = holder and unitByName(holder),
+		holderClass = type(saved.holderClass) == "string" and saved.holderClass or nil,
+		expiresAt = GetTime() + left,
+		charges = tonumber(saved.charges), maxCharges = tonumber(saved.maxCharges) or MAX_CHARGES,
+		basis = "saved", castAt = GetTime() + left - DURATION,
+	}
+	log(("restored after /reload: %s, %.0fs left (estimated until the next aura read)."):format(tostring(holder or "holder unknown"), left))
+	return true
+end
+
+---------------------------------------------------------------------------
+-- Frame
+---------------------------------------------------------------------------
+local render -- forward
+
+-- Is the current PoM confirmed by aura data since combat started (or out of combat)?
+local function isConfirmed()
+	if not pom or pom.unconfirmed or pom.holderLost then return false end
+	if pom.basis ~= "aura" and pom.basis ~= "payload" then return false end
+	if inCombat() and combatStartedAt and (pom.confirmedAt or 0) < combatStartedAt then return false end
+	return true
+end
+
+local function displayState()
+	if not known then return "hidden" end
+	if pom then
+		if pom.unconfirmed then return "unconfirmed" end
+		return isConfirmed() and "confirmed" or "estimated"
+	end
+	return "none"
+end
+
+local function setFont(fs, delta)
+	Theme:ApplyFont(fs, "font.primary", delta)
+end
+
+local function applyTheme()
+	if not frame then return end
+	frame:ApplyTheme()
+	setFont(frame.prefix, 0)
+	setFont(frame.name, 0)
+	setFont(frame.chargesNum, 0)
+	setFont(frame.chargesMax, 0)
+	setFont(frame.time, -1)
+	setFont(frame.status, -1)
+	frame.barBg:SetColorTexture(themeColor("switch.off", 1, 1, 1, 0.16))
+	for _, edge in ipairs(frame.iconRing) do edge:SetColorTexture(themeColor("panel.border", 0.23, 0.23, 0.23, 1)) end
+	frame.lastLook = nil
+	if render then render() end
+end
+
+local function fillTooltip(owner)
+	if not owner.TooltipsEnabled or not owner:TooltipsEnabled() then return end
+	GameTooltip:SetOwner(owner, "ANCHOR_TOP")
+	GameTooltip:SetText(pomName, themeColor("text.primary", 1, 1, 1))
+	local sr, sg, sb = themeColor("text.secondary", 0.7, 0.7, 0.7)
+	local state = displayState()
+	if state == "confirmed" then
+		GameTooltip:AddLine("Confirmed by aura data" .. (pom.basis == "payload" and " (seen jumping in combat)." or "."), sr, sg, sb, true)
+	elseif state == "estimated" then
+		GameTooltip:AddLine("Estimated: counting down on PathPack's own 30 s clock from your cast or the last jump it saw. Aura data is restricted in combat, so jumps may not be seen.", sr, sg, sb, true)
+	elseif state == "unconfirmed" then
+		GameTooltip:AddLine("The 30 s clock ran out in combat without confirmation. It may have jumped or expired. Resolved by your next cast or the rescan after combat.", sr, sg, sb, true)
+	else
+		GameTooltip:AddLine("No Prayer of Mending out.", sr, sg, sb, true)
+	end
+	if not Panel:IsLocked(PANEL_KEY) then GameTooltip:AddLine("Drag to move. Lock it in /pathpack.", sr, sg, sb) end
+	GameTooltip:Show()
+end
+
+local function createFrame()
+	local f = Panel:Create({
+		key = PANEL_KEY,
+		name = "PathPackPriestPoMFrame",
+		defaultPoint = DEFAULT_POINT,
+		strata = "MEDIUM",
+	})
+	f:SetSize(FRAME_W, FRAME_H)
+
+	f.icon = f:CreateTexture(nil, "ARTWORK")
+	f.icon:SetPoint("LEFT", f, "LEFT", PAD, 0)
+	f.icon:SetSize(ICON_SIZE, ICON_SIZE)
+	f.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	f.iconRing = {}
+	for i = 1, 4 do f.iconRing[i] = f:CreateTexture(nil, "OVERLAY") end
+	local t = f.icon
+	f.iconRing[1]:SetPoint("TOPLEFT", t, "TOPLEFT"); f.iconRing[1]:SetPoint("TOPRIGHT", t, "TOPRIGHT"); f.iconRing[1]:SetHeight(1)
+	f.iconRing[2]:SetPoint("BOTTOMLEFT", t, "BOTTOMLEFT"); f.iconRing[2]:SetPoint("BOTTOMRIGHT", t, "BOTTOMRIGHT"); f.iconRing[2]:SetHeight(1)
+	f.iconRing[3]:SetPoint("TOPLEFT", t, "TOPLEFT"); f.iconRing[3]:SetPoint("BOTTOMLEFT", t, "BOTTOMLEFT"); f.iconRing[3]:SetWidth(1)
+	f.iconRing[4]:SetPoint("TOPRIGHT", t, "TOPRIGHT"); f.iconRing[4]:SetPoint("BOTTOMRIGHT", t, "BOTTOMRIGHT"); f.iconRing[4]:SetWidth(1)
+
+	-- Top line: [prefix] name ........ charges ("3" + "/5": two strings, so a secret count is never
+	-- concatenated).
+	f.prefix = f:CreateFontString(nil, "OVERLAY")
+	f.name = f:CreateFontString(nil, "OVERLAY")
+	f.chargesNum = f:CreateFontString(nil, "OVERLAY")
+	f.chargesMax = f:CreateFontString(nil, "OVERLAY")
+	f.time = f:CreateFontString(nil, "OVERLAY")
+	f.status = f:CreateFontString(nil, "OVERLAY")
+	for _, fs in ipairs({ f.prefix, f.name, f.chargesNum, f.chargesMax, f.time, f.status }) do setFont(fs, 0) end
+
+	f.chargesMax:SetPoint("TOPRIGHT", f, "TOPRIGHT", -5, -5)
+	f.chargesMax:SetJustifyH("RIGHT")
+	f.chargesNum:SetPoint("RIGHT", f.chargesMax, "LEFT", 0, 0)
+	f.chargesNum:SetJustifyH("RIGHT")
+	f.prefix:SetPoint("TOPLEFT", f.icon, "TOPRIGHT", 6, -1)
+	f.prefix:SetJustifyH("LEFT")
+	f.name:SetJustifyH("LEFT")
+	f.name:SetWordWrap(false)
+
+	-- Bottom line: bar + seconds, or a status line.
+	f.time:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -5, 5)
+	f.time:SetJustifyH("RIGHT")
+	f.time:SetWidth(34)
+	f.bar = CreateFrame("StatusBar", nil, f)
+	f.bar:SetPoint("BOTTOMLEFT", f.icon, "BOTTOMRIGHT", 6, 2)
+	f.bar:SetPoint("RIGHT", f.time, "LEFT", -4, 0)
+	f.bar:SetHeight(BAR_H)
+	f.bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+	f.bar:SetMinMaxValues(0, DURATION)
+	if f.bar.EnableMouse then f.bar:EnableMouse(false) end
+	f.barBg = f.bar:CreateTexture(nil, "BACKGROUND")
+	f.barBg:SetAllPoints(f.bar)
+	f.status:SetPoint("BOTTOMLEFT", f.icon, "BOTTOMRIGHT", 6, 1)
+	f.status:SetPoint("RIGHT", f, "RIGHT", -5, 0)
+	f.status:SetJustifyH("LEFT")
+	f.status:SetWordWrap(false)
+
+	f:SetScript("OnEnter", fillTooltip)
+	f:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	return f
+end
+
+-- Places the name: after the prefix when the prefix shows, else at the start of the line.
+local function layoutName(withPrefix)
+	frame.name:ClearAllPoints()
+	if withPrefix then
+		frame.name:SetPoint("LEFT", frame.prefix, "RIGHT", 4, 0)
+	else
+		frame.name:SetPoint("TOPLEFT", frame.icon, "TOPRIGHT", 6, -1)
+	end
+	frame.name:SetPoint("RIGHT", frame.chargesNum, "LEFT", -6, 0)
+end
+
+local function setHolderText(dim)
+	local name = frame.name
+	if pom.holderLost then
+		name:SetText("jumped — holder not seen")
+		name:SetTextColor(themeColor("text.secondary", 0.7, 0.7, 0.7))
+		return
+	end
+	if pom.holderRaw ~= nil then
+		name:SetText(pom.holderRaw) -- may be secret: the client draws it
+	else
+		name:SetText("unknown target")
+	end
+	local r, g, b = classColor(pom.holderClass)
+	if not r then r, g, b = themeColor("text.primary", 1, 1, 1) end
+	if dim then r, g, b = r * 0.72, g * 0.72, b * 0.72 end
+	name:SetTextColor(r, g, b)
+end
+
+local function setCharges(dim, gray)
+	local f = frame
+	local show = option("showCharges") and pom and not pom.holderLost
+	local r, g, b = themeColor("text.primary", 1, 1, 1)
+	if gray then r, g, b = themeColor("buff.missing", 0.5, 0.5, 0.5)
+	elseif dim then r, g, b = themeColor("buff.estimated", 0.82, 0.82, 0.82) end
+	if show and pom.charges then
+		f.chargesNum:SetText(tostring(pom.charges))
+	elseif show and pom.chargesRaw ~= nil then
+		f.chargesNum:SetText(pom.chargesRaw) -- secret count: displayed by the client, never read
+	else
+		show = false
+	end
+	if show then
+		f.chargesMax:SetText("/" .. tostring(pom.maxCharges or MAX_CHARGES))
+		f.chargesNum:SetTextColor(r, g, b)
+		f.chargesMax:SetTextColor(r, g, b)
+		f.chargesNum:Show()
+		f.chargesMax:Show()
+	else
+		f.chargesNum:SetText("")
+		f.chargesMax:SetText("")
+		f.chargesNum:Hide()
+		f.chargesMax:Hide()
+	end
+end
+
+local function wantShown(state)
+	if not running or state == "hidden" then return false end
+	if state ~= "none" then return true end
+	return option("alwaysShow") or not Panel:IsLocked(PANEL_KEY)
+end
+
+render = function()
+	if not frame then return end
+	local state = displayState()
+	if not wantShown(state) then
+		if frame:IsShown() then
+			if GameTooltip:IsOwned(frame) then GameTooltip:Hide() end
+			frame:Hide()
+		end
+		return
+	end
+	local f = frame
+	local now = GetTime()
+	f.icon:SetTexture(f.texture or FALLBACK_ICON)
+
+	if state == "none" then
+		f.icon:SetDesaturated(true)
+		f.icon:SetAlpha(0.6)
+		f.prefix:Hide()
+		layoutName(false)
+		f.name:SetText("No Prayer of Mending out")
+		f.name:SetTextColor(themeColor("text.secondary", 0.7, 0.7, 0.7))
+		f.chargesNum:Hide(); f.chargesMax:Hide()
+		f.bar:Hide(); f.time:Hide()
+		f.status:SetText(Panel:IsLocked(PANEL_KEY) and "" or "Unlocked: drag to move")
+		f.status:SetTextColor(themeColor("text.secondary", 0.7, 0.7, 0.7))
+		f.status:Show()
+	elseif state == "unconfirmed" then
+		local gr, gg, gb = themeColor("buff.missing", 0.5, 0.5, 0.5)
+		f.icon:SetDesaturated(true)
+		f.icon:SetAlpha(0.7)
+		f.prefix:SetText("PoM: last on")
+		f.prefix:SetTextColor(gr, gg, gb)
+		f.prefix:Show()
+		layoutName(true)
+		if pom.holderRaw ~= nil then f.name:SetText(pom.holderRaw) else f.name:SetText("unknown") end
+		f.name:SetTextColor(gr, gg, gb)
+		setCharges(false, true)
+		f.bar:Hide(); f.time:Hide()
+		f.status:SetText("— unconfirmed (may have jumped or expired)")
+		f.status:SetTextColor(gr, gg, gb)
+		f.status:Show()
+	else
+		local estimated = state == "estimated"
+		f.icon:SetDesaturated(false)
+		f.icon:SetAlpha(estimated and 0.85 or 1)
+		f.prefix:Hide()
+		layoutName(false)
+		setHolderText(estimated)
+		setCharges(estimated, false)
+		local left = max(0, pom.expiresAt - now)
+		f.bar:SetValue(left)
+		local ar, ag, ab = themeColor("accent", 0.25, 0.76, 0.79)
+		if left <= 5 then ar, ag, ab = themeColor("buff.warn", 0.9, 0.75, 0.15) end
+		f.bar:SetStatusBarColor(ar, ag, ab, estimated and 0.55 or 1)
+		f.bar:Show()
+		f.time:SetText((estimated and "~" or "") .. formatSeconds(left))
+		if estimated then
+			f.time:SetTextColor(themeColor("buff.estimated", 0.82, 0.82, 0.82))
+		else
+			f.time:SetTextColor(themeColor("text.primary", 1, 1, 1))
+		end
+		f.time:Show()
+		f.status:Hide()
+	end
+	if not f:IsShown() then f:Show() end
+end
+
+local function applyScale()
+	if not frame then return end
+	local newScale = getScale() / 100
+	local oldScale = frame:GetScale() or 1
+	if math.abs(newScale - oldScale) < 0.001 then return end
+	local point, _, relativePoint, x, y = frame:GetPoint(1)
+	frame:SetScale(newScale)
+	if point then
+		frame:ClearAllPoints()
+		frame:SetPoint(point, UIParent, relativePoint or point, (x or 0) * oldScale / newScale, (y or 0) * oldScale / newScale)
+		if frame.SavePosition then frame:SavePosition() end
+	end
+end
+
+---------------------------------------------------------------------------
+-- State changes
+---------------------------------------------------------------------------
+local function clearPoM(why)
+	if pom then log("cleared: " .. why .. ".") end
+	pom = nil
+	render()
+end
+
+-- Holder identity from a group unit token (plain). Name may be secret: kept for display only.
+local function holderFromUnit(unit)
+	local plainName, rawName = unitName(unit)
+	return { holderRaw = rawName, holderPlain = plainName, holderUnit = unit, holderClass = unitClass(unit) }
+end
+
+local function setHolder(info)
+	pom.holderRaw, pom.holderPlain = info.holderRaw, info.holderPlain
+	pom.holderUnit, pom.holderClass = info.holderUnit, info.holderClass
+	pom.holderLost = nil
+end
+
+-- Tier 1: our own cast.
+local function onCast(spellID)
+	local now = GetTime()
+	local sent = lastSent
+	if sent and (now - sent.at) > SENT_WINDOW then sent = nil end
+	-- When both cast GUIDs are plain they must match; otherwise the latest SENT is used.
+	if sent and sent.spellID and sent.spellID ~= spellID then sent = nil end
+	local targetRaw, targetPlain = nil, nil
+	if sent then targetRaw, targetPlain = sent.targetRaw, sent.targetPlain end
+	if targetRaw == nil or (targetPlain ~= nil and targetPlain == "") then
+		-- No target name (self-cast or no target): it's on you.
+		local p, r = unitName("player")
+		targetRaw, targetPlain = r, p
+	end
+	local unit = targetPlain and unitByName(targetPlain) or nil
+	pom = {
+		holderRaw = targetRaw, holderPlain = targetPlain and stripRuleset(targetPlain), holderUnit = unit,
+		holderClass = unitClass(unit),
+		expiresAt = now + DURATION, castAt = now, basis = "cast",
+		charges = MAX_CHARGES, maxCharges = MAX_CHARGES,
+	}
+	diag.casts = diag.casts + 1
+	lastSent = nil
+	log(("cast (spell %d) on %s%s."):format(spellID, targetPlain or (IsSecret(targetRaw) and "<secret name>" or "?"),
+		unit and (" (" .. unit .. ")") or ""))
+	render()
+end
+
+-- Tier 2/3: a PoM aura seen on `unit`. info = { expiresAt (plain, optional), charges, chargesRaw,
+-- instanceID, maxCharges }. basis: "aura" | "payload".
+local function onAuraSeen(unit, info, basis)
+	local now = GetTime()
+	if not pom then pom = { castAt = now - DURATION, maxCharges = MAX_CHARGES } end
+	local prevUnit = pom.holderUnit
+	local moved = not (prevUnit and safeValue(UnitIsUnit, prevUnit, unit))
+	-- The first aura right after our cast is the cast landing, not a jump.
+	local landing = pom.basis == "cast" and not pom.holderLost and pom.castAt ~= nil and (now - pom.castAt) < 2
+	setHolder(holderFromUnit(unit))
+	if info.expiresAt then
+		pom.expiresAt = info.expiresAt
+	elseif basis == "payload" then
+		pom.expiresAt = now + DURATION -- an added aura in combat is a fresh jump: the duration resets
+	end
+	pom.expiresAt = pom.expiresAt or (now + DURATION)
+	if info.charges then
+		pom.charges, pom.chargesRaw = info.charges, nil
+		if info.charges > (pom.maxCharges or MAX_CHARGES) then pom.maxCharges = info.charges end
+	elseif info.chargesRaw ~= nil then
+		pom.charges, pom.chargesRaw = nil, info.chargesRaw
+		diag.chargesSecretShown = diag.chargesSecretShown + 1
+	elseif basis == "payload" and moved and not landing and not pom.jumpCounted and pom.charges and pom.charges > 1 then
+		pom.charges = pom.charges - 1 -- a jump uses one charge
+	end
+	pom.jumpCounted = nil
+	if info.instanceID then
+		pom.instanceID = info.instanceID
+	elseif moved then
+		pom.instanceID = nil -- the old holder's instance ID means nothing on the new holder
+	end
+	pom.basis, pom.confirmedAt, pom.unconfirmed = basis, now, nil
+	render()
+end
+
+---------------------------------------------------------------------------
+-- Tier 2: aura scan
+---------------------------------------------------------------------------
+-- Returns "found", unit, info | "none" | "incomplete" | "blocked", reason.
+local function scanGroup()
+	local allowed, reason = canReadAuras()
+	if not allowed then
+		diag.blockedScans = diag.blockedScans + 1
+		return "blocked", reason
+	end
+	diag.scans = diag.scans + 1
+	diag.lastScan = GetTime()
+	local incomplete = false
+	local best, bestUnit
+	for _, unit in ipairs(groupUnits()) do
+		if safeValue(UnitExists, unit) then
+			for index = 1, MAX_AURAS do
+				local ok, aura = readAura(unit, index)
+				if not ok then return "blocked", tostring(aura) end
+				if aura == nil then break end
+				local spellId, idSecret = plainField(aura, "spellId")
+				local name, nameSecret = plainField(aura, "name")
+				local match = isPoMAura(spellId, name)
+				if match then
+					-- The HELPFUL|PLAYER filter already means "cast by you"; a plain sourceUnit that
+					-- says otherwise rules it out.
+					if auraFromPlayer(aura) ~= false then
+						local expiration = plainField(aura, "expirationTime")
+						local info = { instanceID = plain(rawField(aura, "auraInstanceID")) }
+						if type(expiration) == "number" and expiration > 0 then info.expiresAt = expiration end
+						info.charges, info.chargesRaw = auraCharges(aura)
+						if not best or (info.expiresAt or 0) > (best.expiresAt or 0) then best, bestUnit = info, unit end
+					end
+				elseif idSecret and (nameSecret or name == nil) then
+					incomplete = true
+				end
+			end
+		end
+	end
+	if best then return "found", bestUnit, best end
+	if incomplete then
+		logOnce("scanIncomplete", "an aura's spell ID and name were both secret out of combat; a missing PoM can't be ruled out then.")
+		return "incomplete"
+	end
+	return "none"
+end
+
+local function scanNow(why)
+	if not running or not known then return end
+	local result, a, b = scanGroup()
+	diag.lastScanResult = result .. ((result == "blocked") and (" (" .. tostring(a) .. ")") or "") .. " [" .. why .. "]"
+	if result == "found" then
+		onAuraSeen(a, b, "aura")
+	elseif result == "none" then
+		if pom and pom.basis == "cast" and pom.castAt and (GetTime() - pom.castAt) < CAST_GRACE then return end
+		if pom then clearPoM("aura scan found no PoM from you (" .. why .. ")") end
+	elseif result == "incomplete" then
+		render()
+	end
+end
+
+local scanPending = false
+local function scheduleScan(why, delay)
+	if scanPending then return end
+	scanPending = true
+	C_Timer.After(delay or SCAN_DELAY, protect(function()
+		scanPending = false
+		scanNow(why)
+	end))
+end
+
+local function scanAfter(delays, why)
+	for _, delay in ipairs(delays) do
+		C_Timer.After(delay, protect(function()
+			if running and known and canReadAuras() then scanNow(why) end
+		end))
+	end
+end
+
+---------------------------------------------------------------------------
+-- Tier 3: UNIT_AURA payload in combat (no aura API calls)
+---------------------------------------------------------------------------
+local function setTier3(state, why)
+	if diag.tier3 == "supported" then return end -- once seen working, it stays supported this session
+	if diag.tier3 ~= state then
+		diag.tier3, diag.tier3Why = state, why
+		log(("tier 3 (combat UNIT_AURA payload): %s — %s."):format(state, why))
+	end
+end
+
+local function containsID(list, id)
+	for _, v in ipairs(list) do
+		if v == id then return true end
+	end
+	return false
+end
+
+local function processPayload(unit, updateInfo)
+	diag.payloadEvents = diag.payloadEvents + 1
+	if updateInfo == nil or isSecretTable(updateInfo) then
+		diag.payloadSecretInfo = diag.payloadSecretInfo + 1
+		if pom then setTier3("unsupported", "UNIT_AURA updateInfo is secret or missing in combat") end
+		return
+	end
+
+	-- Added auras: a readable PoM from you is a jump onto this unit.
+	local added, addedStatus = plainList(rawField(updateInfo, "addedAuras"))
+	if addedStatus == "secret" then
+		diag.payloadSecretList = diag.payloadSecretList + 1
+		if pom then setTier3("unsupported", "updateInfo.addedAuras is secret in combat") end
+	elseif added then
+		for _, aura in ipairs(added) do
+			if isSecretTable(aura) then
+				diag.addedSecretIdentity = diag.addedSecretIdentity + 1
+				if pom then setTier3("unsupported", "added aura tables are secret in combat") end
+			else
+				local spellId, idSecret = plainField(aura, "spellId")
+				local name, nameSecret = plainField(aura, "name")
+				if idSecret and (nameSecret or name == nil) then
+					diag.addedSecretIdentity = diag.addedSecretIdentity + 1
+					if pom then setTier3("unsupported", "added auras' spellId and name are secret in combat") end
+				else
+					diag.addedReadable = diag.addedReadable + 1
+					if isPoMAura(spellId, name) then
+						local mine = auraFromPlayer(aura)
+						if mine == nil then
+							diag.addedSecretSource = diag.addedSecretSource + 1
+							setTier3("unsupported", "a PoM was added but its source is secret, so it can't be told apart from another priest's")
+						elseif mine then
+							local info = { instanceID = plain(rawField(aura, "auraInstanceID")) }
+							local expiration = plainField(aura, "expirationTime")
+							if type(expiration) == "number" and expiration > 0 then info.expiresAt = expiration end
+							info.charges, info.chargesRaw = auraCharges(aura)
+							diag.pomJumpsSeen = diag.pomJumpsSeen + 1
+							setTier3("supported", ("PoM seen landing on %s in combat (spellId %s, name %s, charges %s)"):format(unit,
+								idSecret and "secret" or "plain", nameSecret and "secret" or "plain",
+								info.charges and "plain" or (info.chargesRaw ~= nil and "secret, shown via SetText" or "absent")))
+							onAuraSeen(unit, info, "payload")
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- Removed: our plain instance ID on the holder means it left that unit.
+	if not (pom and pom.instanceID and pom.holderUnit) then return end
+	if not safeValue(UnitIsUnit, unit, pom.holderUnit) then return end
+	local removed, removedStatus = plainList(rawField(updateInfo, "removedAuraInstanceIDs"))
+	if removedStatus == "secret" then
+		diag.removedSecret = diag.removedSecret + 1
+	elseif removed then
+		diag.removedReadable = diag.removedReadable + 1
+		if containsID(removed, pom.instanceID) then
+			diag.pomRemovalsSeen = diag.pomRemovalsSeen + 1
+			local now = GetTime()
+			if now >= pom.expiresAt - EXPIRE_SLACK or (pom.charges and pom.charges <= 1) then
+				clearPoM(("left %s in combat with no time or charges left (expired or used up)"):format(unit))
+				return
+			end
+			-- It jumped; the new holder wasn't seen (yet). Each jump resets the duration.
+			pom.holderLost = true
+			pom.instanceID = nil
+			pom.expiresAt = now + DURATION
+			if pom.charges then pom.charges = pom.charges - 1 end
+			pom.jumpCounted = true -- the add on the new holder mustn't count this jump again
+			pom.chargesRaw = nil
+			pom.basis = "cast"
+			render()
+		end
+	end
+end
+
+---------------------------------------------------------------------------
+-- Ticker (OnUpdate while the frame is shown, plus expiry handling)
+---------------------------------------------------------------------------
+local elapsedAcc = 0
+local tooltipAcc = 0
+local lastExpiryScan = 0
+
+local function onExpiry(now)
+	if canReadAuras() then
+		-- Readable: the aura decides (at most once a second, in case the clocks differ a little).
+		if now - lastExpiryScan >= 1 then
+			lastExpiryScan = now
+			scanNow("timer ran out")
+			if pom and pom.expiresAt <= now then clearPoM("timer ran out and the aura scan couldn't see it") end
+		end
+	elseif not pom.unconfirmed then
+		pom.unconfirmed = true
+		log(("30 s clock ran out in combat on %s; unconfirmed until the next cast or the rescan after combat."):format(
+			pom.holderPlain or "an unreadable name"))
+		render()
+	end
+end
+
+local function onUpdate(_, elapsed)
+	elapsedAcc = elapsedAcc + elapsed
+	tooltipAcc = tooltipAcc + elapsed
+	if elapsedAcc < 0.05 then return end
+	elapsedAcc = 0
+	if not running then return end
+	local now = GetTime()
+	if pom and not pom.unconfirmed and now >= pom.expiresAt then onExpiry(now) end
+	render()
+	if tooltipAcc >= 0.5 then
+		tooltipAcc = 0
+		if frame and GameTooltip:IsOwned(frame) then fillTooltip(frame) end
+	end
+end
+
+---------------------------------------------------------------------------
+-- Tier now (status)
+---------------------------------------------------------------------------
+local function currentTier()
+	if not known then return "none (Prayer of Mending not known)" end
+	if canReadAuras() then return "2 (aura scan: aura data readable now)" end
+	if diag.tier3 == "supported" then return "3 (combat UNIT_AURA payload, with the cast timer between jumps)" end
+	return "1 (cast timer: aura data restricted now)"
+end
+
+---------------------------------------------------------------------------
+-- Known check (spell / talent changes)
+---------------------------------------------------------------------------
+local function startTracking()
+	for _, event in ipairs({ "UNIT_SPELLCAST_SENT", "UNIT_SPELLCAST_SUCCEEDED" }) do
+		PathPack.SafeRegisterEvent(eventFrame, event, "player")
+	end
+	PathPack.SafeRegisterEvent(eventFrame, "UNIT_AURA")
+end
+
+local function stopTracking()
+	for _, event in ipairs({ "UNIT_SPELLCAST_SENT", "UNIT_SPELLCAST_SUCCEEDED", "UNIT_AURA" }) do
+		pcall(eventFrame.UnregisterEvent, eventFrame, event)
+	end
+end
+
+local function recheckKnown(why)
+	if not running then return end
+	local was = known
+	known = resolveSpells()
+	frame.texture = pomTexture()
+	if known and not was then
+		log(("Prayer of Mending known (%s; %s); cast IDs %s; buff IDs %s; name \"%s\" from %s."):format(why, tostring(diag.knownVia),
+			table.concat(diag.castIDs, " "), table.concat(diag.buffIDs, " "), pomName, diag.nameFrom))
+		startTracking()
+		if not pom then restoreSaved() end
+		if canReadAuras() then scheduleScan("tracker started") end
+	elseif was and not known then
+		log(("Prayer of Mending no longer known (%s); tracker off until it is."):format(why))
+		stopTracking()
+		pom = nil
+		setRaw("saved", nil)
+	elseif not known then
+		logOnce("notKnown", ("Prayer of Mending isn't known (%s; looked for \"%s\", cast IDs %s); tracker idle."):format(why, pomName,
+			#diag.castIDs > 0 and table.concat(diag.castIDs, " ") or "none exist here"))
+	end
+	render()
+end
+
+local spellPending = false
+local function scheduleRecheck(why)
+	if spellPending then return end
+	spellPending = true
+	C_Timer.After(SPELL_DELAY, protect(function()
+		spellPending = false
+		recheckKnown(why)
+	end))
+end
+
+---------------------------------------------------------------------------
+-- Events
+---------------------------------------------------------------------------
+local SPELL_EVENTS = {
+	SPELLS_CHANGED = true, LEARNED_SPELL_IN_TAB = true, LEARNED_SPELL_IN_SKILL_LINE = true,
+	PLAYER_TALENT_UPDATE = true, CHARACTER_POINTS_CHANGED = true, ACTIVE_TALENT_GROUP_CHANGED = true,
+	TRAIT_CONFIG_UPDATED = true,
+}
+local BASE_EVENTS = {
+	"PLAYER_ENTERING_WORLD", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "GROUP_ROSTER_UPDATE",
+	"ENCOUNTER_START", "ENCOUNTER_END", "PLAYER_LOGOUT",
+}
+
+eventFrame:SetScript("OnEvent", protect(function(_, event, ...)
+	if not running then return end
+	if event == "UNIT_AURA" then
+		if not known then return end
+		local unit, updateInfo = ...
+		if not isGroupUnit(unit) then return end
+		if canReadAuras() then
+			-- Out of combat: rescan while a PoM is out; with none, only when the payload shows one.
+			if pom then
+				scheduleScan("UNIT_AURA")
+			else
+				local added = plainList(rawField(updateInfo, "addedAuras"))
+				for _, aura in ipairs(added or {}) do
+					if not isSecretTable(aura) and isPoMAura(plainField(aura, "spellId"), (plainField(aura, "name"))) then
+						scheduleScan("UNIT_AURA (PoM added)")
+						break
+					end
+				end
+			end
+		else
+			processPayload(unit, updateInfo)
+		end
+	elseif event == "UNIT_SPELLCAST_SENT" then
+		local unit, target, castGUID, spellID = ...
+		if unit ~= "player" then return end
+		local targetPlain = plain(target)
+		if target ~= nil and targetPlain == nil then diag.sentSecretTarget = diag.sentSecretTarget + 1 end
+		local id = plain(spellID)
+		id = type(id) == "number" and id or nil
+		-- Only PoM sends (or ones whose spell can't be read) are kept; another spell queued after a
+		-- PoM must not replace its target.
+		if id == nil or isPoMSpell(id) then
+			lastSent = { targetRaw = target, targetPlain = type(targetPlain) == "string" and targetPlain or nil,
+				castGUID = plain(castGUID), spellID = id, at = GetTime() }
+		end
+	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+		local unit, castGUID, spellID = ...
+		if unit ~= "player" then return end
+		local id = plain(spellID)
+		if type(id) ~= "number" then
+			if spellID ~= nil then
+				diag.castSecret = diag.castSecret + 1
+				logOnce("castSecret", "UNIT_SPELLCAST_SUCCEEDED spellID is secret here; casts can't be recognized then.")
+			end
+			return
+		end
+		if not isPoMSpell(id) then return end
+		local guid = plain(castGUID)
+		if lastSent and lastSent.castGUID and guid and lastSent.castGUID ~= guid then lastSent = nil end
+		onCast(id)
+		if canReadAuras() then scanAfter(CONFIRM_DELAYS, "after cast") end
+	elseif SPELL_EVENTS[event] then
+		scheduleRecheck(event)
+	elseif event == "PLAYER_ENTERING_WORLD" then
+		scheduleRecheck(event)
+	elseif event == "PLAYER_REGEN_DISABLED" then
+		combatFlag = true
+		combatStartedAt = GetTime()
+		render()
+	elseif event == "PLAYER_REGEN_ENABLED" then
+		combatFlag = false
+		readErrorAt = nil
+		if known then scanAfter(RESYNC_DELAYS, "combat ended") end
+		render()
+	elseif event == "ENCOUNTER_START" then
+		encounter = true
+	elseif event == "ENCOUNTER_END" then
+		encounter = false
+		if known then scanAfter(RESYNC_DELAYS, "encounter ended") end
+	elseif event == "GROUP_ROSTER_UPDATE" then
+		if pom and pom.holderPlain then
+			pom.holderUnit = unitByName(pom.holderPlain)
+			pom.holderClass = unitClass(pom.holderUnit) or pom.holderClass
+		end
+		if known and canReadAuras() then scheduleScan("GROUP_ROSTER_UPDATE") end
+		render()
+	elseif event == "PLAYER_LOGOUT" then
+		save()
+	end
+end))
+
+Theme:OnChanged(function() applyTheme() end)
+if Panel.OnChanged then Panel:OnChanged(function() if running then render() end end) end
+
+---------------------------------------------------------------------------
+-- Status
+---------------------------------------------------------------------------
+local function pomLine()
+	local state = displayState()
+	if state == "hidden" then return "PoM: tracker idle (Prayer of Mending not known)" end
+	if state == "none" then return "PoM: none out" end
+	local holder = pom.holderLost and "jumped, holder not seen" or (pom.holderPlain or (pom.holderRaw ~= nil and "<secret name>") or "unknown")
+	local charges = pom.charges and ("%d/%d"):format(pom.charges, pom.maxCharges or MAX_CHARGES)
+		or (pom.chargesRaw ~= nil and "secret (shown via SetText)") or "unknown"
+	if state == "unconfirmed" then return ("PoM: last on %s, |cffaaaaaaunconfirmed|r (clock ran out in combat)"):format(holder) end
+	return ("PoM: on %s, %s%.0fs left, charges %s, %s (basis %s)"):format(holder, state == "estimated" and "~" or "",
+		max(0, pom.expiresAt - GetTime()), charges,
+		state == "confirmed" and "|cff40ff40confirmed|r" or "|cffffd100estimated|r", tostring(pom.basis))
+end
+
+local function getStatus()
+	local lines = { pomLine() }
+	local function add(fmt, ...) lines[#lines + 1] = fmt:format(...) end
+	add("Tracking tier now: %s", currentTier())
+	add("Tier 3 (combat UNIT_AURA payload) support: %s — %s", diag.tier3 == "supported" and "|cff40ff40detected|r"
+		or diag.tier3 == "unsupported" and "|cffff4040not supported|r" or "not determined yet", diag.tier3Why)
+	add("Combat payloads: %d events (%d secret updateInfo, %d secret addedAuras lists); added auras %d readable / %d secret identity / %d PoM with secret source; PoM jumps seen %d, removals seen %d; removal lists %d readable / %d secret",
+		diag.payloadEvents, diag.payloadSecretInfo, diag.payloadSecretList, diag.addedReadable, diag.addedSecretIdentity,
+		diag.addedSecretSource, diag.pomJumpsSeen, diag.pomRemovalsSeen, diag.removedReadable, diag.removedSecret)
+	local allowed, reason = canReadAuras()
+	add("Aura data now: %s", allowed and "readable" or ("|cffffd100restricted|r (" .. tostring(reason) .. ")"))
+	add("Spell: \"%s\" (name from %s); known: %s", pomName, diag.nameFrom, known and ("yes, " .. tostring(diag.knownVia)) or "|cffff4040no|r")
+	add("Cast IDs: %s; buff IDs: %s", #diag.castIDs > 0 and table.concat(diag.castIDs, " ") or "none",
+		#diag.buffIDs > 0 and table.concat(diag.buffIDs, " ") or "none (matched by name)")
+	add("Casts seen: %d (%d with a secret spell ID, %d secret target names)", diag.casts, diag.castSecret, diag.sentSecretTarget)
+	add("Aura scans: %d (%d blocked), last %s; aura API errors: %d%s", diag.scans, diag.blockedScans, diag.lastScanResult,
+		diag.auraErrors, diag.lastAuraError and (" (" .. diag.lastAuraError .. ")") or "")
+	add("Options: always show %s, charges %s, scale %d%%, frame %s", option("alwaysShow") and "on" or "off",
+		option("showCharges") and "on" or "off", getScale(), Panel:IsLocked(PANEL_KEY) and "locked" or "unlocked")
+	return lines
+end
+
+---------------------------------------------------------------------------
+-- Lifecycle
+---------------------------------------------------------------------------
+local function onEnable()
+	running = true
+	if not frame then
+		frame = createFrame()
+		frame:SetScript("OnUpdate", onUpdate)
+	end
+	-- "Lock frame" defaults to on: lock once, the first time the tracker runs on this character.
+	if not option("lockDefaulted") then
+		Panel:SetLocked(PANEL_KEY, true)
+		setRaw("lockDefaulted", true)
+	end
+	frame:SetScale(getScale() / 100)
+	frame:RestorePosition()
+	combatFlag = inCombat()
+	if combatFlag then combatStartedAt = GetTime() end
+	for event in pairs(SPELL_EVENTS) do PathPack.SafeRegisterEvent(eventFrame, event) end
+	for _, event in ipairs(BASE_EVENTS) do PathPack.SafeRegisterEvent(eventFrame, event) end
+	applyTheme()
+	recheckKnown("enabled")
+end
+
+local function onDisable()
+	save()
+	running = false
+	known = false
+	pom = nil
+	eventFrame:UnregisterAllEvents()
+	if frame then
+		if GameTooltip:IsOwned(frame) then GameTooltip:Hide() end
+		frame:Hide()
+	end
+end
+
+---------------------------------------------------------------------------
+-- Settings page section (pageExtra, PathPack 0.5.0+): scale slider, reset position
+---------------------------------------------------------------------------
+local function buildSettings(page, kit)
+	local sec = CreateFrame("Frame", nil, page)
+	sec:SetHeight(18 + 14 + 4 + 40 + 8 + 20 + 4)
+
+	sec.label = kit.newText(sec, 10, "text.secondary")
+	sec.label:SetPoint("TOPLEFT", sec, "TOPLEFT", 0, -18)
+	sec.label:SetText("FRAME")
+
+	local row = CreateFrame("Frame", nil, sec)
+	row:SetHeight(40)
+	row:SetPoint("TOPLEFT", sec.label, "BOTTOMLEFT", 0, -4)
+	row:SetPoint("RIGHT", sec, "RIGHT", 0, 0)
+	row.label = kit.newText(row, 12, "text.primary")
+	row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -6)
+	row.label:SetText("Scale")
+	row.sub = kit.newText(row, 11, "text.secondary")
+	row.sub:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -4)
+	row.sub:SetText("Size of the Prayer of Mending frame")
+	row.value = kit.newText(row, 12, "text.primary")
+	row.value:SetJustifyH("RIGHT")
+	row.value:SetWidth(44)
+	row.value:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+	row.slider = kit.createSlider(row, 120, SCALE_MIN, SCALE_MAX, SCALE_STEP, function(value)
+		setRaw("scale", value)
+		applyScale()
+		row.value:SetText(("%d%%"):format(value))
+	end)
+	row.slider:SetPoint("RIGHT", row.value, "LEFT", -8, 0)
+	row.slider:SetScript("OnEnter", function(self)
+		kit.showTooltip(self, "Scale", ("%d%%. 50%% to 200%%, saved per character."):format(getScale()))
+	end)
+	row.slider:SetScript("OnLeave", function() kit.hideTooltip() end)
+	row.line = kit.colorTex(row:CreateTexture(nil, "BACKGROUND"), "row.line")
+	row.line:SetPoint("BOTTOMLEFT"); row.line:SetPoint("BOTTOMRIGHT"); row.line:SetHeight(1)
+	sec.scale = row
+
+	sec.reset = kit.createButton(sec, "Reset position", 110, 20, {
+		tooltip = { "Reset position", "Moves the Prayer of Mending frame back to its default spot." },
+	})
+	sec.reset:SetPoint("TOPLEFT", row, "BOTTOMLEFT", 0, -8)
+	sec.reset:SetScript("OnClick", function() Panel:ResetPosition(PANEL_KEY) end)
+	sec.note = kit.newText(sec, 11, "text.secondary")
+	sec.note:SetPoint("LEFT", sec.reset, "RIGHT", 10, 0)
+
+	sec.Refresh = function(self, available, enabled)
+		local on = available and enabled
+		self.scale.slider:SetValueSilently(getScale())
+		self.scale.value:SetText(("%d%%"):format(getScale()))
+		self.scale:SetAlpha(on and 1 or 0.6)
+		self.reset:SetAlpha(on and 1 or 0.6)
+		local note = ""
+		if on and running and not known then note = "Prayer of Mending isn't known on this character." end
+		self.note:SetText(note)
+	end
+	return sec
+end
+
+PathPack:RegisterFeature(MODULE_ID, {
+	id = FEATURE_ID,
+	name = "Prayer of Mending Tracker",
+	navName = "PoM Tracker",
+	description = "A small frame showing who has your Prayer of Mending, the time left on the current jump and the jumps left. Only runs while you know Prayer of Mending.",
+	defaultEnabled = true,
+	options = {
+		{ key = "alwaysShow", label = "Always show frame", sub = "Show the frame even when no Prayer of Mending is out", default = false,
+			OnChange = function() render() end },
+		{ key = "showCharges", label = "Show charges", sub = "Jumps left (\"3/5\") when they're known", default = true,
+			OnChange = function() render() end },
+		{ key = "locked", label = "Lock frame", sub = "Unlock to drag the frame; it shows while unlocked", default = true,
+			get = function() return Panel:IsLocked(PANEL_KEY) or (not option("lockDefaulted")) end,
+			set = function(value)
+				setRaw("lockDefaulted", true)
+				Panel:SetLocked(PANEL_KEY, value and true or false)
+			end,
+			OnChange = function() render() end },
+	},
+	pageExtra = buildSettings,
+	info = "Aura data on other players can't be read by addons in combat on this client. In combat the tracker counts down on its own 30-second clock from your cast (shown dimmer, with \"~\"), follows jumps when the game's aura events allow it, and re-reads the real aura when combat ends. Out of combat it shows the real holder, time and charges.",
+	OnEnable = onEnable,
+	OnDisable = onDisable,
+	GetStatus = getStatus,
+})
+
+Panel:Describe(PANEL_KEY, {
+	title = "Prayer of Mending",
+	order = 50,
+	isShown = function() return PathPack:IsFeatureEnabled(MODULE_ID, FEATURE_ID) end,
+	setShown = function(show) PathPack:SetFeatureEnabled(MODULE_ID, FEATURE_ID, show) end,
+})
+
+-- Read-only view for tests (internal).
+ns.PoMTracker = {
+	GetState = function() return pom end,
+	DisplayState = displayState,
+	CurrentTier = currentTier,
+	Diag = diag,
+}

@@ -1,10 +1,11 @@
 ## Interface: 16001
 ## Title: PathPack - Priest
-## Notes: Small quality-of-life fixes for priests. Requires PathPack.
+## Notes: Small quality-of-life fixes for priests (Prayer of Mending Tracker, Dark Sacrifice Guard, group buffs). Requires PathPack.
 ## Author: Path
-## Version: 0.6.0
+## Version: 0.7.0
 ## RequiredDeps: PathPack
 
 Init.lua
 Features\DarkSacrificeGuard.lua
+Features\PrayerOfMending.lua
 Buffs.lua
