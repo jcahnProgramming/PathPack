@@ -32,6 +32,14 @@
 -- that rating; otherwise Data/Ratings.lua's ESTIMATED table for the player's level.
 -- Intellect -> spell crit: GetSpellCritChanceFromStat(4, int) / int; Agility -> crit:
 -- GetCritChanceFromStat(2, agi) / agi (the pane's own calls), else the estimated tables.
+--
+-- Secret stats (0.2.1): on Forever, stat APIs can return secret numbers in combat. type() still
+-- says "number", so every read is checked with issecretvalue() before it is kept. A build that
+-- saw any secret is thrown away: Get() keeps returning the last good (all plain) snapshot, with a
+-- second result `cached = true`, or nil when there is none yet (the tooltip then skips its line).
+-- No stat reads happen in combat while a good snapshot exists; it is refreshed out of combat
+-- (PLAYER_REGEN_ENABLED, entering the world, gear/level/talent changes; other stat events only
+-- mark it stale for the next tooltip).
 local _, ns = ...
 
 local Player = {}
@@ -42,17 +50,39 @@ local Ratings = ns.Ratings
 local SCHOOLS = { [2] = "Holy", [3] = "Fire", [4] = "Nature", [5] = "Frost", [6] = "Shadow", [7] = "Arcane" }
 Player.SCHOOLS = SCHOOLS
 
+local function isSecret(value)
+	if issecretvalue and issecretvalue(value) then return true end
+	if canaccessvalue and not canaccessvalue(value) then return true end
+	return false
+end
+Player.IsSecret = isSecret
+
+local buildSecrets -- [api name] = true while build() runs: an API returned a secret value
+
+-- Calls a global API. A secret result is never returned: the call is recorded in buildSecrets and
+-- every result comes back nil, so no secret reaches arithmetic, comparisons or string.format.
 local function call(name, ...)
 	local fn = _G[name]
 	if type(fn) ~= "function" then return nil end
 	local ok, a, b, c, d = pcall(fn, ...)
 	if not ok then return nil end
+	if isSecret(a) or isSecret(b) or isSecret(c) or isSecret(d) then
+		if buildSecrets then buildSecrets[name] = true end
+		return nil
+	end
 	return a, b, c, d
 end
 
-local snap
+local snap        -- the last good snapshot (built without any secret value)
 local dirty = true
 local builds = 0
+local combat = false
+local secretBuilds, lastSecretAPIs = 0, nil
+
+local function inCombat()
+	if combat then return true end
+	return (InCombatLockdown and InCombatLockdown()) and true or false
+end
 
 ---------------------------------------------------------------------------
 -- Build
@@ -67,8 +97,9 @@ local function build()
 		end
 	end
 
-	s.level = UnitLevel("player") or 60
-	s.class = ns.PlayerClass()
+	s.level = call("UnitLevel", "player") or 60
+	local okClass, classFile = pcall(ns.PlayerClass)
+	s.class = (okClass and not isSecret(classFile)) and classFile or nil
 
 	-- Primaries
 	local PRIMARY = { "strength", "agility", "stamina", "intellect", "spirit" }
@@ -211,18 +242,75 @@ local function build()
 	return s
 end
 
-function Player.Get()
-	if dirty or not snap then
-		snap = build()
-		dirty = false
-		builds = builds + 1
+-- Builds a snapshot. Returns it, or nil + the list of APIs that returned secrets.
+local function tryBuild()
+	buildSecrets = {}
+	local ok, s = pcall(build)
+	local secrets = buildSecrets
+	buildSecrets = nil
+	if not ok then
+		ns.LogOnce("statBuildError", "stat snapshot failed: " .. tostring(s))
+		return nil, {}
 	end
-	return snap
+	if next(secrets) then
+		local list = {}
+		for name in pairs(secrets) do list[#list + 1] = name end
+		table.sort(list)
+		return nil, list
+	end
+	return s
+end
+
+-- Player.Get() -> snap, cached. cached = true: the stats may have changed since (stale or secret
+-- now), so this is the last good snapshot. nil: no good snapshot yet and stats are secret now.
+function Player.Get()
+	if not dirty and snap then return snap, false end
+	if snap and inCombat() then return snap, true end -- no stat reads in combat while one exists
+	local s, secrets = tryBuild()
+	if not s then
+		secretBuilds = secretBuilds + 1
+		if secrets and #secrets > 0 then
+			lastSecretAPIs = table.concat(secrets, ", ")
+			ns.LogOnce("statSecret", "player stats came back secret (" .. lastSecretAPIs .. "); using the last good snapshot until combat ends.")
+		end
+		return snap, snap ~= nil -- nil when there is no good snapshot yet
+	end
+	snap, dirty = s, false
+	builds = builds + 1
+	return snap, false
 end
 
 function Player.Builds() return builds end
 
+-- Status text: secret builds this session and the APIs involved.
+function Player.SecretText()
+	if secretBuilds == 0 then return "no secret stat reads this session" end
+	return ("%d snapshot(s) skipped because stats were secret (%s)"):format(secretBuilds, tostring(lastSecretAPIs or "?"))
+end
+
 function Player.MarkDirty() dirty = true end
+
+-- Rebuild out of combat now-ish (coalesced), so a good snapshot exists before the next fight.
+local refreshPending = false
+local function refreshSoon()
+	dirty = true
+	if refreshPending or inCombat() or not (C_Timer and C_Timer.After) then return end
+	refreshPending = true
+	C_Timer.After(0.5, function()
+		refreshPending = false
+		if not inCombat() then ns.SafeCall(Player.Get) end
+	end)
+end
+
+ns:On("PLAYER_REGEN_DISABLED", function() combat = true end)
+ns:On("PLAYER_REGEN_ENABLED", function()
+	combat = false
+	refreshSoon()
+end)
+for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_UP",
+	"CHARACTER_POINTS_CHANGED", "PLAYER_TALENT_UPDATE", "ACTIVE_TALENT_GROUP_CHANGED" }) do
+	ns:On(event, refreshSoon)
+end
 
 -- Stats that change with gear, auras, talents and level. Only a flag: the snapshot is rebuilt on
 -- the next tooltip that needs it (no per-frame or per-event work).
@@ -233,7 +321,7 @@ for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_UP", "CHARACT
 end
 for _, event in ipairs({ "UNIT_STATS", "UNIT_AURA", "UNIT_RESISTANCES", "UNIT_MAXPOWER", "UNIT_ATTACK_POWER",
 	"UNIT_RANGED_ATTACK_POWER", "UNIT_SPELL_HASTE", "UNIT_ATTACK_SPEED" }) do
-	ns:On(event, function(_, unit) if unit == "player" then dirty = true end end)
+	ns:On(event, function(_, unit) if not isSecret(unit) and unit == "player" then dirty = true end end)
 end
 
 ---------------------------------------------------------------------------
@@ -301,7 +389,13 @@ Player.Num = num
 
 -- Player.DumpLines(add [, s]): the snapshot and conversions as log lines.
 function Player.DumpLines(add, s)
-	s = s or Player.Get()
+	local cached
+	if not s then s, cached = Player.Get() end
+	if not s then
+		add("  current stats: not available (stats are secret right now and there's no earlier snapshot; %s)", Player.SecretText())
+		return
+	end
+	if cached then add("  (cached snapshot: stats can't be read right now)") end
 	add("  current stats (level %d %s, snapshot #%d, hash %s):", s.level, tostring(s.class), builds, s.hash)
 	local missing = {}
 	for _, key in ipairs(ORDER) do

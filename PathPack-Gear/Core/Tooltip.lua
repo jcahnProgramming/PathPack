@@ -113,9 +113,9 @@ local function handle(tooltip, data, viaScript)
 		blizzardLines = math.min(blizzardLines, #data.lines)
 	end
 
-	local result = ns.Score.Evaluate(link, tooltip, blizzardLines)
+	local result, cachedStats = ns.Score.Evaluate(link, tooltip, blizzardLines)
 	if not result then return end
-	local main, why = ns.Score.Format(result)
+	local main, why = ns.Score.Format(result, cachedStats)
 	tooltip:AddLine(main)
 	touched[tooltip] = true
 	if why and ns.GetSetting("showWhy") then tooltip:AddLine(why, WHY_R, WHY_G, WHY_B, true) end

@@ -3,6 +3,16 @@
 All notable changes to PathPack - Priest are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.7.1]
+
+### Changed
+- **Prayer of Mending Tracker**: the spell IDs confirmed on WoW Forever are built in: cast 401859, 1240826, 1240827, and buff 401877, 1240848. The runtime spellbook and name discovery stays as a fallback for other ranks and clients.
+- In-combat jump tracking (tier 3) is off on WoW Forever. The whole `UNIT_AURA` payload is secret in combat there: ~3,000 events in a dungeon run, none readable. The first combat `UNIT_AURA` with a secret `updateInfo` or `addedAuras` turns it off for the session. After that, combat aura events return immediately instead of being processed one by one. `/pathpack status` says "Tier 3 (combat UNIT_AURA payload): not supported on this client (combat aura payload is secret)".
+- In combat the tracker stays on the cast timer ("~", gray "unconfirmed" after 30 seconds). Out of combat, the aura scan is unchanged: it shows the real holder, time and charges after jumps.
+
+### Fixed
+- Secret values were sometimes compared before being checked. The checks affected: a secret target name from `UNIT_SPELLCAST_SENT`, a secret spell ID from `UNIT_SPELLCAST_SUCCEEDED`, secret charges, the payload and aura-field helpers, and the end-of-list test in the aura scan. Each now checks for a secret first. A secret target name only ever goes to `FontString:SetText`: never to the class-color lookup, a name lookup, a comparison or a string operation.
+
 ## [0.7.0]
 
 ### Added

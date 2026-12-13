@@ -195,7 +195,14 @@ local function currentGearHash()
 	if gearHash then return gearHash end
 	local parts = {}
 	for _, slot in ipairs(GEAR_SLOTS) do
-		parts[#parts + 1] = GetInventoryItemLink("player", slot) or "-"
+		local link = GetInventoryItemLink("player", slot)
+		-- Secret check first (0.2.1): a secret link is never tested or concatenated.
+		if ns.Player.IsSecret(link) then
+			link = "?"
+		elseif link == nil then
+			link = "-"
+		end
+		parts[#parts + 1] = link
 	end
 	gearHash = table.concat(parts, ";")
 	return gearHash
@@ -246,6 +253,7 @@ local function compute(info, preset, tooltip, blizzardLines)
 	end
 
 	local ctx = ns.Engine.Context(preset)
+	if not ctx then return nil end
 	local rule = SLOT_RULES[info.equipLoc]
 	local base, pending = baselineFor(rule.rule, rule, ctx)
 	if pending then return { kind = "loading", preset = preset } end
@@ -286,15 +294,20 @@ function Score.Evaluate(link, tooltip, blizzardLines)
 	end
 	if not info or not SLOT_RULES[info.equipLoc] then return nil end
 
+	-- Stats: the second result says the snapshot is the last good one (stats secret or stale in
+	-- combat). No snapshot at all: no line for this tooltip (0.2.1).
+	local snap, cachedStats = ns.Player.Get()
+	if not snap then return nil end
+
 	-- Usability depends on the tooltip's red lines, so only cache tooltip-backed results.
-	local key = preset.id .. "|" .. currentGearHash() .. "|" .. ns.Player.Get().hash
+	local key = preset.id .. "|" .. currentGearHash() .. "|" .. snap.hash
 	local hit = tooltip and cache[link]
-	if hit and hit.key == key then return hit.result end
+	if hit and hit.key == key then return hit.result, cachedStats end
 
 	local result = compute(info, preset, tooltip, blizzardLines)
 	if not result then return nil end
 	if tooltip and result.kind ~= "loading" then cache[link] = { key = key, result = result } end
-	return result
+	return result, cachedStats
 end
 
 function ns.PathPackGear:Evaluate(link)
@@ -307,7 +320,8 @@ end
 local GREEN, RED, GRAY, ORANGE = "|cff40ff40", "|cffff5050", "|cff9d9d9d", "|cffff9933"
 
 -- Score.Format(result) -> main line, why line (or nil). Always a %, never a raw score.
-function Score.Format(result)
+-- cachedStats (0.2.1): the % was computed from the last good stat snapshot; the line says so.
+function Score.Format(result, cachedStats)
 	local p = ns.TOOLTIP_PREFIX
 	local tag = GRAY .. "(" .. result.preset.id .. ")|r"
 	local kind = result.kind
@@ -331,6 +345,7 @@ function Score.Format(result)
 		label = " (equipped adds nothing now)"
 	end
 	local main = ("%s%s%+.1f%%%s|r %s"):format(p, color, pct, label, tag)
+	if cachedStats then main = main .. " " .. GRAY .. "(cached stats)|r" end
 
 	local why
 	if result.why then

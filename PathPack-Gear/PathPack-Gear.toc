@@ -2,7 +2,7 @@
 ## Title: PathPack - Gear
 ## Notes: Shows on every item tooltip what % upgrade it is for your spec and play style, plus why. Works alone; uses PathPack's settings window, theme and debug log when PathPack is installed.
 ## Author: Path
-## Version: 0.2.0
+## Version: 0.2.1
 ## OptionalDeps: PathPack
 ## SavedVariables: PathPackGearDB
 ## SavedVariablesPerCharacter: PathPackGearCharDB

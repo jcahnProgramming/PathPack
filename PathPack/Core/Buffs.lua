@@ -747,7 +747,7 @@ local function getAuraReader()
 		return function(unit, index)
 			local ok, name, icon, applications, _, duration, expirationTime, sourceUnit, _, _, spellId = auraCall("UnitAura", unit, index, "HELPFUL")
 			if not ok then return false, name end
-			if name == nil then return true, nil end
+			if not IsSecret(name) and name == nil then return true, nil end
 			return true, { name = name, icon = icon, applications = applications, duration = duration,
 				expirationTime = expirationTime, sourceUnit = sourceUnit, spellId = spellId }
 		end
@@ -1123,7 +1123,7 @@ end
 -- API; never compares a secret.
 local function processCombatPayload(unit, info)
 	payloadStats.events = payloadStats.events + 1
-	if IsSecret(info) then recordPayload("<updateInfo>", "secret") return end
+	if IsSecret(info) or isSecretTable(info) then recordPayload("<updateInfo>", "secret") return end
 	if type(info) ~= "table" then
 		payloadStats.nilInfo = payloadStats.nilInfo + 1
 		return
@@ -1299,9 +1299,11 @@ local function scanUnit(unit)
 				scanUnitBlocked(unit)
 				return
 			end
-			if aura == nil then break end
+			-- Secret check first: a secret is never compared (0.6.1).
+			local secretAura = IsSecret(aura) or isSecretTable(aura)
+			if not secretAura and aura == nil then break end
 			checkStats[situation] = (checkStats[situation] or 0) + 1
-			if type(aura) ~= "table" then
+			if secretAura or type(aura) ~= "table" then
 				recordSecret("<aura table>", situation)
 				unidentified = unidentified + 1
 			else
@@ -1537,6 +1539,7 @@ end
 
 eventFrame:SetScript("OnEvent", ns.Protect(function(_, event, unit, info)
 	if not running then return end
+	if IsSecret(unit) then return end -- never used as a table key or compared (0.6.1)
 	if event == "UNIT_AURA" then
 		if auraAccessBlocked() then
 			-- No aura reads now: use only what the event itself says.

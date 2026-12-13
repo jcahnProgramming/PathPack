@@ -26,8 +26,8 @@ How it knows:
   your group is scanned for your PoM. The real holder, time left and charges replace the estimate. A PoM you
   put on the tank before the pull, and its jumps, are shown exactly.
 - **In combat**, addons can't read other players' buffs on WoW Forever. The tracker keeps counting on its
-  own clock and shows it dimmer with a `~` before the seconds. If the game's aura events say where PoM
-  jumped, the tracker follows it. When the 30 seconds run out in combat without confirmation, it shows
+  own clock and shows it dimmer with a `~` before the seconds. (The game's aura events are secret in
+  combat on Forever too, so jumps can't be followed until combat ends.) When the 30 seconds run out in combat without confirmation, it shows
   "PoM: last on <name> — unconfirmed" in gray until your next cast or the rescan after combat.
 
 Options: Always show frame (off), Show charges (on), Lock frame (on), Scale (50–200%), Reset position.

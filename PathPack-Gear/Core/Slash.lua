@@ -49,12 +49,13 @@ local function printStatus()
 	table.sort(unknown)
 	line(("Stats API: %s. Items read: %d, loading: %d, results cached: %d. Unknown stat keys this session: %s"):format(ns.Stats.API_NAME,
 		ns.Stats.CacheCount(), ns.Stats.LoadingCount(), ns.Score.CacheCount(), #unknown > 0 and table.concat(unknown, ", ") or "none"))
-	local snap = ns.Player.Get()
+	local snap, cachedStats = ns.Player.Get()
 	local live, est = 0, 0
-	for _, c in pairs(snap.conv) do
+	for _, c in pairs(snap and snap.conv or {}) do
 		if c.source == "live" then live = live + 1 else est = est + 1 end
 	end
-	line(("Stat engine: snapshot #%d, conversions %d live / %d estimated. /ppgear stats for details"):format(ns.Player.Builds(), live, est))
+	line(("Stat engine: snapshot #%d%s, conversions %d live / %d estimated; %s. /ppgear stats for details"):format(ns.Player.Builds(),
+		not snap and " (none: stats secret right now)" or (cachedStats and " (cached)" or ""), live, est, ns.Player.SecretText()))
 end
 
 local function listPresets()
@@ -200,8 +201,8 @@ local function itemLines(add, link, indent)
 	if #got.unknown > 0 then add("%sUNKNOWN keys: %s (add them to Data/StatKeys.lua)", indent, table.concat(got.unknown, ", ")) end
 
 	local preset = ns.Presets.Current()
-	if preset then
-		local ctx = ns.Engine.Context(preset)
+	local ctx = preset and ns.Engine.Context(preset)
+	if ctx then
 		local contrib = {}
 		for _, stat in ipairs(names) do
 			local w = ctx.w[stat]
@@ -329,7 +330,8 @@ local function dumpStats()
 	add("/ppgear stats:")
 	ns.Player.DumpLines(add)
 	local preset = ns.Presets.Current()
-	if preset then ns.Engine.ContextLines(add, ns.Engine.Context(preset), "  ") end
+	local ctx = preset and ns.Engine.Context(preset)
+	if ctx then ns.Engine.ContextLines(add, ctx, "  ") end
 	emit(out, "stats")
 end
 

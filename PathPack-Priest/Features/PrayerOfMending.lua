@@ -6,9 +6,10 @@
 -- group member within 20 yards. Up to 5 jumps; each jump resets the 30 s duration. One PoM per
 -- priest: a new cast replaces the old one wherever it is.
 --
--- Spells (no Forever data was available for PoM): the cast IDs and the buff IDs are built at runtime.
---   * Seeds: known PoM IDs from other clients (cast 33076 48112 48113 401859, buff 41635 48110 48111
---     401877). Only those that exist on this client count.
+-- Spells: the cast IDs and the buff IDs are built at runtime.
+--   * Seeds (0.7.1): the IDs confirmed on WoW Forever (cast 401859 1240826 1240827, buff 401877
+--     1240848), then PoM IDs from other clients (cast 33076 48112 48113, buff 41635 48110 48111).
+--     Only those that exist on this client count.
 --   * The localized PoM name, read from the client for any seed that exists ("Prayer of Mending" if
 --     none does), and C_Spell.GetSpellInfo(name) for the ID the client knows under that name.
 --   * A spellbook scan: every known, non-passive entry with that name (every rank).
@@ -36,8 +37,12 @@
 --        * our plain auraInstanceID in a plain removedAuraInstanceIDs list on the holder means it
 --          left that unit (jumped, or used up / expired).
 --      Whether the payload is readable enough is detected per session and shown in status:
---      "supported" after the first PoM jump seen this way in combat, "not supported" when combat
---      payloads on group units had secret lists or identities while a PoM was out and none matched.
+--      "supported" after the first PoM jump seen this way in combat.
+--      0.7.1: on WoW Forever the whole combat payload is secret (addedAuras, removedAuraInstanceIDs,
+--      updatedAuraInstanceIDs, isFullUpdate: ~3,000 combat events, 0 readable). The first combat
+--      UNIT_AURA with a secret updateInfo or addedAuras marks tier 3 "not supported on this client"
+--      for the session, and from then on combat UNIT_AURA events return at once (no payload work).
+--      In combat the tracker stays on tier 1.
 --
 -- Display states: active (confirmed), active (estimated: our clock only, dimmer text and "~"),
 -- unconfirmed (our clock ran out in combat: "PoM: last on <name>" + "unconfirmed", gray, until the
@@ -45,8 +50,8 @@
 -- is unlocked for moving).
 --
 -- Secret values: every value read from an event payload, aura or unit API is checked with
--- PathPack.IsSecret before any comparison, arithmetic or branch. Secret values only go into
--- FontString:SetText. No combat log, no secure frames, no protected actions.
+-- PathPack.IsSecret FIRST, before any comparison (even `== nil`), arithmetic, string op or branch
+-- (0.7.1). Secret values only go into FontString:SetText. No combat log, no secure frames, no protected actions.
 --
 -- Saved (per character, through the core): options in PathPackCharDB.options.Priest.pomTracker
 -- (alwaysShow, showCharges, scale, lockDefaulted, saved = the PoM out at logout so a /reload keeps
@@ -75,8 +80,10 @@ local PANEL_KEY = "priestPomTracker"
 
 local DURATION = 30                -- seconds per jump
 local MAX_CHARGES = 5              -- jumps per cast
-local CAST_SEEDS = { 33076, 48112, 48113, 401859 }
-local BUFF_SEEDS = { 41635, 48110, 48111, 401877 }
+-- Confirmed on WoW Forever (client 1.60.1, 0.7.1) first; IDs from other clients after them as a
+-- fallback (only those that exist here count). Runtime discovery still adds any other rank.
+local CAST_SEEDS = { 401859, 1240826, 1240827, 33076, 48112, 48113 }
+local BUFF_SEEDS = { 401877, 1240848, 41635, 48110, 48111 }
 local FALLBACK_NAME = "Prayer of Mending"
 local FALLBACK_ICON = "Interface\\Icons\\Spell_Holy_PrayerOfMendingtga"
 
@@ -152,8 +159,14 @@ end
 -- Small helpers (secret-safe)
 ---------------------------------------------------------------------------
 local function plain(value)
-	if value == nil or IsSecret(value) then return nil end
+	if IsSecret(value) or value == nil then return nil end
 	return value
+end
+
+-- "There is a value" without ever comparing a secret: secret counts as present (0.7.1).
+local function hasValue(value)
+	if IsSecret(value) then return true end
+	return value ~= nil
 end
 
 local function safeValue(fn, ...)
@@ -165,7 +178,7 @@ end
 
 -- t[key] as it is (secret or not); nil when it can't be read.
 local function rawField(t, key)
-	if t == nil or IsSecret(t) or type(t) ~= "table" then return nil end
+	if IsSecret(t) or t == nil or type(t) ~= "table" then return nil end
 	local ok, value = pcall(function() return t[key] end)
 	if not ok then return nil end
 	return value
@@ -173,7 +186,7 @@ end
 
 -- t[key] if plain; second result true when it exists but is secret (or unreadable).
 local function plainField(t, key)
-	if t == nil or IsSecret(t) or type(t) ~= "table" then return nil, true end
+	if IsSecret(t) or t == nil or type(t) ~= "table" then return nil, true end
 	local ok, value = pcall(function() return t[key] end)
 	if not ok then return nil, true end
 	if IsSecret(value) then return nil, true end
@@ -184,15 +197,16 @@ local function isSecretTable(t)
 	if IsSecret(t) then return true end
 	if type(issecrettable) == "function" then
 		local ok, secret = pcall(issecrettable, t)
-		if ok and secret == true then return true end
+		if ok and not IsSecret(secret) and secret == true then return true end
 	end
 	return false
 end
 
 -- A plain table copy of a payload list, or nil + "secret" | "absent".
 local function plainList(list)
+	if isSecretTable(list) then return nil, "secret" end
 	if list == nil then return nil, "absent" end
-	if isSecretTable(list) or type(list) ~= "table" then return nil, "secret" end
+	if type(list) ~= "table" then return nil, "secret" end
 	local out, secret = {}, false
 	local ok = pcall(function()
 		for i, v in ipairs(list) do
@@ -520,7 +534,7 @@ local function readAura(unit, index)
 	elseif UnitAura then
 		ok, a, b, c, d, e, f, g, h, i, j = pcall(UnitAura, unit, index, "HELPFUL|PLAYER")
 		if ok then
-			if a == nil then return true, nil end
+			if not IsSecret(a) and a == nil then return true, nil end
 			-- name, icon, count, dispelType, duration, expirationTime, source, isStealable, shouldConsolidate, spellId
 			return true, { name = a, icon = b, applications = c, duration = e, expirationTime = f, sourceUnit = g, spellId = j }
 		end
@@ -552,7 +566,7 @@ local function auraCharges(aura)
 	local secretRaw
 	for _, key in ipairs({ "applications", "charges" }) do
 		local raw = rawField(aura, key)
-		if raw ~= nil then
+		if hasValue(raw) then
 			if IsSecret(raw) then
 				secretRaw = secretRaw or raw
 			elseif type(raw) == "number" and raw > 0 then
@@ -745,7 +759,7 @@ local function setHolderText(dim)
 		name:SetTextColor(themeColor("text.secondary", 0.7, 0.7, 0.7))
 		return
 	end
-	if pom.holderRaw ~= nil then
+	if hasValue(pom.holderRaw) then
 		name:SetText(pom.holderRaw) -- may be secret: the client draws it
 	else
 		name:SetText("unknown target")
@@ -764,7 +778,7 @@ local function setCharges(dim, gray)
 	elseif dim then r, g, b = themeColor("buff.estimated", 0.82, 0.82, 0.82) end
 	if show and pom.charges then
 		f.chargesNum:SetText(tostring(pom.charges))
-	elseif show and pom.chargesRaw ~= nil then
+	elseif show and hasValue(pom.chargesRaw) then
 		f.chargesNum:SetText(pom.chargesRaw) -- secret count: displayed by the client, never read
 	else
 		show = false
@@ -823,7 +837,7 @@ render = function()
 		f.prefix:SetTextColor(gr, gg, gb)
 		f.prefix:Show()
 		layoutName(true)
-		if pom.holderRaw ~= nil then f.name:SetText(pom.holderRaw) else f.name:SetText("unknown") end
+		if hasValue(pom.holderRaw) then f.name:SetText(pom.holderRaw) else f.name:SetText("unknown") end
 		f.name:SetTextColor(gr, gg, gb)
 		setCharges(false, true)
 		f.bar:Hide(); f.time:Hide()
@@ -900,7 +914,8 @@ local function onCast(spellID)
 	if sent and sent.spellID and sent.spellID ~= spellID then sent = nil end
 	local targetRaw, targetPlain = nil, nil
 	if sent then targetRaw, targetPlain = sent.targetRaw, sent.targetPlain end
-	if targetRaw == nil or (targetPlain ~= nil and targetPlain == "") then
+	-- targetRaw may be secret: hasValue checks that first; only targetPlain is ever compared.
+	if not hasValue(targetRaw) or targetPlain == "" then
 		-- No target name (self-cast or no target): it's on you.
 		local p, r = unitName("player")
 		targetRaw, targetPlain = r, p
@@ -938,7 +953,7 @@ local function onAuraSeen(unit, info, basis)
 	if info.charges then
 		pom.charges, pom.chargesRaw = info.charges, nil
 		if info.charges > (pom.maxCharges or MAX_CHARGES) then pom.maxCharges = info.charges end
-	elseif info.chargesRaw ~= nil then
+	elseif hasValue(info.chargesRaw) then
 		pom.charges, pom.chargesRaw = nil, info.chargesRaw
 		diag.chargesSecretShown = diag.chargesSecretShown + 1
 	elseif basis == "payload" and moved and not landing and not pom.jumpCounted and pom.charges and pom.charges > 1 then
@@ -973,7 +988,7 @@ local function scanGroup()
 			for index = 1, MAX_AURAS do
 				local ok, aura = readAura(unit, index)
 				if not ok then return "blocked", tostring(aura) end
-				if aura == nil then break end
+				if not isSecretTable(aura) and aura == nil then break end
 				local spellId, idSecret = plainField(aura, "spellId")
 				local name, nameSecret = plainField(aura, "name")
 				local match = isPoMAura(spellId, name)
@@ -1051,19 +1066,31 @@ local function containsID(list, id)
 	return false
 end
 
+-- Tier 3 off for the session: the combat payload is secret on this client (0.7.1).
+local payloadOff = false
+local PAYLOAD_SECRET_WHY = "not supported on this client (combat aura payload is secret)"
+
+local function disablePayload(what)
+	payloadOff = true
+	diag.tier3, diag.tier3Why = "unsupported", PAYLOAD_SECRET_WHY
+	log(("tier 3 off for this session: %s is secret in combat; combat UNIT_AURA events are ignored from now on (tier 1 in combat)."):format(what))
+end
+
 local function processPayload(unit, updateInfo)
 	diag.payloadEvents = diag.payloadEvents + 1
-	if updateInfo == nil or isSecretTable(updateInfo) then
+	if isSecretTable(updateInfo) then
 		diag.payloadSecretInfo = diag.payloadSecretInfo + 1
-		if pom then setTier3("unsupported", "UNIT_AURA updateInfo is secret or missing in combat") end
+		disablePayload("UNIT_AURA updateInfo")
 		return
 	end
+	if updateInfo == nil or type(updateInfo) ~= "table" then return end
 
 	-- Added auras: a readable PoM from you is a jump onto this unit.
 	local added, addedStatus = plainList(rawField(updateInfo, "addedAuras"))
 	if addedStatus == "secret" then
 		diag.payloadSecretList = diag.payloadSecretList + 1
-		if pom then setTier3("unsupported", "updateInfo.addedAuras is secret in combat") end
+		disablePayload("updateInfo.addedAuras")
+		return
 	elseif added then
 		for _, aura in ipairs(added) do
 			if isSecretTable(aura) then
@@ -1090,7 +1117,7 @@ local function processPayload(unit, updateInfo)
 							diag.pomJumpsSeen = diag.pomJumpsSeen + 1
 							setTier3("supported", ("PoM seen landing on %s in combat (spellId %s, name %s, charges %s)"):format(unit,
 								idSecret and "secret" or "plain", nameSecret and "secret" or "plain",
-								info.charges and "plain" or (info.chargesRaw ~= nil and "secret, shown via SetText" or "absent")))
+								info.charges and "plain" or (hasValue(info.chargesRaw) and "secret, shown via SetText" or "absent")))
 							onAuraSeen(unit, info, "payload")
 						end
 					end
@@ -1241,6 +1268,7 @@ eventFrame:SetScript("OnEvent", protect(function(_, event, ...)
 	if not running then return end
 	if event == "UNIT_AURA" then
 		if not known then return end
+		if payloadOff and not canReadAuras() then return end -- tier 3 off: nothing to do in combat
 		local unit, updateInfo = ...
 		if not isGroupUnit(unit) then return end
 		if canReadAuras() then
@@ -1256,14 +1284,16 @@ eventFrame:SetScript("OnEvent", protect(function(_, event, ...)
 					end
 				end
 			end
-		else
+		elseif not payloadOff then
 			processPayload(unit, updateInfo)
 		end
 	elseif event == "UNIT_SPELLCAST_SENT" then
 		local unit, target, castGUID, spellID = ...
-		if unit ~= "player" then return end
+		if IsSecret(unit) or unit ~= "player" then return end
+		-- A secret target name is stored only for FontString:SetText: never compared, looked up,
+		-- class-colored or used in a string op (0.7.1).
 		local targetPlain = plain(target)
-		if target ~= nil and targetPlain == nil then diag.sentSecretTarget = diag.sentSecretTarget + 1 end
+		if IsSecret(target) then diag.sentSecretTarget = diag.sentSecretTarget + 1 end
 		local id = plain(spellID)
 		id = type(id) == "number" and id or nil
 		-- Only PoM sends (or ones whose spell can't be read) are kept; another spell queued after a
@@ -1274,10 +1304,10 @@ eventFrame:SetScript("OnEvent", protect(function(_, event, ...)
 		end
 	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
 		local unit, castGUID, spellID = ...
-		if unit ~= "player" then return end
+		if IsSecret(unit) or unit ~= "player" then return end
 		local id = plain(spellID)
 		if type(id) ~= "number" then
-			if spellID ~= nil then
+			if IsSecret(spellID) then
 				diag.castSecret = diag.castSecret + 1
 				logOnce("castSecret", "UNIT_SPELLCAST_SUCCEEDED spellID is secret here; casts can't be recognized then.")
 			end
@@ -1328,9 +1358,9 @@ local function pomLine()
 	local state = displayState()
 	if state == "hidden" then return "PoM: tracker idle (Prayer of Mending not known)" end
 	if state == "none" then return "PoM: none out" end
-	local holder = pom.holderLost and "jumped, holder not seen" or (pom.holderPlain or (pom.holderRaw ~= nil and "<secret name>") or "unknown")
+	local holder = pom.holderLost and "jumped, holder not seen" or (pom.holderPlain or (hasValue(pom.holderRaw) and "<secret name>") or "unknown")
 	local charges = pom.charges and ("%d/%d"):format(pom.charges, pom.maxCharges or MAX_CHARGES)
-		or (pom.chargesRaw ~= nil and "secret (shown via SetText)") or "unknown"
+		or (hasValue(pom.chargesRaw) and "secret (shown via SetText)") or "unknown"
 	if state == "unconfirmed" then return ("PoM: last on %s, |cffaaaaaaunconfirmed|r (clock ran out in combat)"):format(holder) end
 	return ("PoM: on %s, %s%.0fs left, charges %s, %s (basis %s)"):format(holder, state == "estimated" and "~" or "",
 		max(0, pom.expiresAt - GetTime()), charges,
@@ -1341,8 +1371,12 @@ local function getStatus()
 	local lines = { pomLine() }
 	local function add(fmt, ...) lines[#lines + 1] = fmt:format(...) end
 	add("Tracking tier now: %s", currentTier())
-	add("Tier 3 (combat UNIT_AURA payload) support: %s — %s", diag.tier3 == "supported" and "|cff40ff40detected|r"
-		or diag.tier3 == "unsupported" and "|cffff4040not supported|r" or "not determined yet", diag.tier3Why)
+	if payloadOff then
+		add("Tier 3 (combat UNIT_AURA payload): |cffff4040%s|r", PAYLOAD_SECRET_WHY)
+	else
+		add("Tier 3 (combat UNIT_AURA payload) support: %s — %s", diag.tier3 == "supported" and "|cff40ff40detected|r"
+			or diag.tier3 == "unsupported" and "|cffff4040not supported|r" or "not determined yet", diag.tier3Why)
+	end
 	add("Combat payloads: %d events (%d secret updateInfo, %d secret addedAuras lists); added auras %d readable / %d secret identity / %d PoM with secret source; PoM jumps seen %d, removals seen %d; removal lists %d readable / %d secret",
 		diag.payloadEvents, diag.payloadSecretInfo, diag.payloadSecretList, diag.addedReadable, diag.addedSecretIdentity,
 		diag.addedSecretSource, diag.pomJumpsSeen, diag.pomRemovalsSeen, diag.removedReadable, diag.removedSecret)

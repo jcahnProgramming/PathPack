@@ -120,6 +120,14 @@ local function logOnce(key, text)
 	log(text)
 end
 
+-- issecrettable(t): a table whose contents are secret (Midnight-era API). False when missing.
+local function isSecretTable(t)
+	if IsSecret(t) then return true end
+	if type(issecrettable) ~= "function" then return false end
+	local ok, secret = pcall(issecrettable, t)
+	return ok and not IsSecret(secret) and secret == true
+end
+
 local function safeValue(fn, ...)
 	if type(fn) ~= "function" then return nil end
 	local ok, value = pcall(fn, ...)
@@ -127,13 +135,16 @@ local function safeValue(fn, ...)
 	return value
 end
 
+-- Secret checks always come first: on Forever even `secret == nil` errors ("attempt to compare
+-- ... a secret value"), so a secret is never compared, negated or tested for truthiness (0.6.1).
 local function plain(value)
-	if value == nil or IsSecret(value) then return nil end
+	if IsSecret(value) or value == nil then return nil end
 	return value
 end
 
 local function getField(t, key)
-	if t == nil or IsSecret(t) then return nil, true end
+	if IsSecret(t) or isSecretTable(t) then return nil, true end
+	if t == nil then return nil, true end
 	local ok, value = pcall(function() return t[key] end)
 	if not ok then return nil, true end
 	if IsSecret(value) then return nil, true end
@@ -142,7 +153,7 @@ end
 
 -- t[key] as it is (secret or not); nil when it can't be read.
 local function rawField(t, key)
-	if t == nil or IsSecret(t) then return nil end
+	if IsSecret(t) or isSecretTable(t) or t == nil then return nil end
 	local ok, value = pcall(function() return t[key] end)
 	if not ok then return nil end
 	return value
@@ -303,7 +314,7 @@ local function readAura(index)
 	elseif Buffs.HasAuraApi("UnitAura") then
 		local ok, name, texture, _, _, duration, expirationTime, sourceUnit, _, _, spellId = Buffs.AuraCall("UnitAura", "player", index, "HELPFUL")
 		if not ok then return false, name end
-		if name == nil then return true, nil end
+		if not IsSecret(name) and name == nil then return true, nil end
 		return true, { name = name, icon = texture, duration = duration, expirationTime = expirationTime,
 			sourceUnit = sourceUnit, spellId = spellId }
 	end
@@ -362,7 +373,7 @@ local function scanPlayer()
 	for index = 1, MAX_AURAS do
 		local ok, aura = readAura(index)
 		if not ok then return "blocked", tostring(aura) end
-		if aura == nil then break end
+		if not isSecretTable(aura) and aura == nil then break end
 		local spellId, matchedBy, secret = matchAura(aura)
 		if spellId then
 			diag.matchedBy = matchedBy
@@ -964,8 +975,9 @@ end
 
 -- Plain copy of a payload list, or nil + "secret"/"absent".
 local function plainList(list)
+	if isSecretTable(list) then return nil, "secret" end
 	if list == nil then return nil, "absent" end
-	if IsSecret(list) or (issecrettable and safeValue(issecrettable, list)) then return nil, "secret" end
+	if type(list) ~= "table" then return nil, "secret" end
 	local out, secret = {}, false
 	local ok = pcall(function()
 		for i, v in ipairs(list) do
@@ -987,14 +999,23 @@ end
 
 local function processPayload(updateInfo)
 	diag.payloadEvents = diag.payloadEvents + 1
-	if updateInfo == nil or IsSecret(updateInfo) then
-		recordField("updateInfo", updateInfo == nil and "absent" or "secret")
+	-- On Forever the whole payload is secret in combat (0.6.1): every field is checked with
+	-- IsSecret before anything else. Secret = unknown: unconfirmed, own timer, re-sync later.
+	local secretInfo = isSecretTable(updateInfo)
+	if secretInfo or updateInfo == nil or type(updateInfo) ~= "table" then
+		recordField("updateInfo", secretInfo and "secret" or "absent")
 		if ss then ss.confirmed = false end
 		diag.missedPayload = true
 		return
 	end
 	local full = rawField(updateInfo, "isFullUpdate")
-	if full == true or IsSecret(full) then
+	if IsSecret(full) then
+		recordField("isFullUpdate", "secret")
+		if ss then ss.confirmed = false end
+		diag.missedPayload = true
+		return
+	end
+	if full == true then
 		if ss then ss.confirmed = false end
 		diag.missedPayload = true
 		return
@@ -1235,7 +1256,7 @@ eventFrame:SetScript("OnEvent", ns.Protect(function(_, event, ...)
 	if not running then return end
 	if event == "UNIT_AURA" then
 		local unit, updateInfo = ...
-		if unit ~= "player" then return end
+		if IsSecret(unit) or unit ~= "player" then return end
 		if isRestricted() then
 			processPayload(updateInfo)
 		else

@@ -117,6 +117,7 @@ Engine.Integrate = integrate
 -- Engine.Context(preset) -> ctx { preset, snap, flavor, w, pressureMult, shapes, mainStats }
 function Engine.Context(preset)
 	local snap = Player.Get()
+	if not snap then return nil end -- stats secret and no earlier snapshot (0.2.1)
 	local key = preset.id .. "|" .. preset.class .. "|" .. snap.hash
 	local hit = ctxCache[key]
 	if hit and hit.snap == snap then return hit end

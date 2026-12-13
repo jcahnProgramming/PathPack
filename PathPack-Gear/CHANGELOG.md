@@ -3,6 +3,18 @@
 All notable changes to PathPack - Gear are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.2.1]
+
+### Fixed
+- Lua error "attempt to perform numeric conversion on a secret number value" when an item tooltip was built in combat. This happens, for example, when another addon (LootReserve's item cache) calls `SetHyperlink`. On WoW Forever, player stat APIs can return secret numbers in combat, and `type()` still reports them as numbers. Every stat read in `Core/Player.lua` is now checked with `issecretvalue()`. A snapshot that saw any secret is thrown away.
+  - The last good snapshot is used instead, and the tooltip line says **(cached stats)**.
+  - If there's no good snapshot yet, that tooltip gets no % line, and there's no error.
+  - No stat reads happen in combat while a good snapshot exists. It's refreshed out of combat: on combat end, on entering the world, and on gear, level and talent changes. Other stat events only mark it stale for the next tooltip.
+- The equipped-gear key for the result cache no longer tests or joins an item link before checking whether it's secret.
+
+### Changed
+- `/ppgear status` and `/ppgear stats` say when the snapshot is cached or unavailable, and how many snapshots were skipped because stats were secret (with the APIs involved).
+
 ## [0.2.0]
 
 The stat engine: items are valued against your character's **current** stats instead of with flat weights. Every cap, breakpoint and pressure value is still **assumed** (placeholder) until the research passes, starting with Priest in 0.3.0.

@@ -3,6 +3,15 @@
 All notable changes to PathPack (core) are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.6.1]
+
+### Fixed
+- **Soulstone Watch** spammed Lua errors in combat: "attempt to compare local 'full' (a secret boolean value)". On WoW Forever the whole `UNIT_AURA` payload is secret in combat, `isFullUpdate` included, and the code compared it with `true` before checking whether it was secret. It now checks `IsSecret` first and treats a secret flag as unknown. The soulstone shows as unconfirmed, keeps counting on its own 600-second timer, and re-syncs on `PLAYER_REGEN_ENABLED` / `ENCOUNTER_END`, as intended.
+- Audit for the same pattern (a value from an aura or a `UNIT_AURA` payload compared, even with `nil`, before the secret check):
+  - Soulstone Watch: the `plain`, `getField` and `rawField` helpers, the payload list helper, the `updateInfo` check, the `UnitAura` fallback reader, the end-of-list test in the aura scan, and the `UNIT_AURA` unit argument. They all check for a secret first now. Secret tables (`issecrettable`) count as secret.
+  - Group Buffs engine: the `UnitAura` fallback reader, the end-of-list and table test in the aura scan (a secret aura counts as unidentified), a secret `updateInfo` table in combat, and the event's unit argument (never used as a table key when secret).
+- No behavior change when nothing is secret.
+
 ## [0.6.0]
 
 ### Added
