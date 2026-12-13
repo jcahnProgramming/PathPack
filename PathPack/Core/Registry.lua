@@ -73,6 +73,15 @@ end
 --   pageExtra = fn(page, kit) -> frame | nil (0.5.0, core-internal): an extra section on the feature's
 --              page, below the switches. kit is the settings window's widget kit (ns.SettingsKit).
 --              The frame needs a fixed height and may have :Refresh(available, enabled).
+--   enabledLabel, enabledSub = text for the feature page's main switch (0.7.0, core-internal; default
+--              "Enabled", no sub-line), e.g. "Show What's New after updates"
+--   isAvailable = fn() -> boolean (0.7.0): the feature only runs while this returns true (e.g. a racial
+--              spell the character has learned). Re-checked at login and on SPELLS_CHANGED,
+--              PLAYER_LEVEL_UP and the learned-spell events, so it turns on without a /reload. The
+--              saved enabled state is kept either way.
+--   unavailableNote = text shown under the entry in the settings tree and on its page while
+--              isAvailable returns false, e.g. "Undead racial: shown once learned"
+--   statusTag  = extra text for the feature's [category / group] tag in /pathpack status
 local CATEGORIES = { general = true, race = true, class = true }
 
 function PathPack:RegisterFeature(moduleId, def)
@@ -134,6 +143,11 @@ function PathPack:RegisterFeature(moduleId, def)
 		options = def.options or {},
 		info = def.info,
 		pageExtra = def.pageExtra,
+		enabledLabel = type(def.enabledLabel) == "string" and def.enabledLabel or nil,
+		enabledSub = type(def.enabledSub) == "string" and def.enabledSub or nil,
+		isAvailable = type(def.isAvailable) == "function" and def.isAvailable or nil,
+		unavailableNote = type(def.unavailableNote) == "string" and def.unavailableNote or nil,
+		statusTag = type(def.statusTag) == "string" and def.statusTag or nil,
 		storage = def.storage == "account" and "account" or nil,
 		def = def,
 		active = false,
@@ -171,6 +185,14 @@ function ns:RaceMatches(feature)
 	if not feature.races then return true end
 	local race = ns:PlayerRace()
 	return race ~= nil and feature.races[race] == true
+end
+
+-- True unless the feature has an isAvailable check that doesn't plainly answer true (0.7.0).
+function ns:FeatureUsable(feature)
+	if not feature.isAvailable then return true end
+	local ok, result = pcall(feature.isAvailable, feature.def)
+	if not ok or PathPack.IsSecret(result) then return false end
+	return result == true
 end
 
 -- Saved preference (falls back to defaultEnabled). Independent of class availability.
@@ -240,7 +262,7 @@ end
 
 function ns:ApplyFeature(module, feature)
 	local want = ns.ready and ns:IsModuleAvailable(module) and PathPack:IsFeatureEnabled(module.id, feature.id)
-		and parentAllows(module, feature)
+		and parentAllows(module, feature) and ns:FeatureUsable(feature)
 	if want and not feature.active then
 		feature.active = true
 		ns.SafeCall(feature.OnEnable, feature.def)
@@ -277,4 +299,44 @@ ns:On("PLAYER_LOGIN", function()
 	ns.ready = true
 	ns:ApplyAll()
 	ns:NotifyChanged()
+end)
+
+-- Features with an isAvailable check (e.g. a spell learned at a level) are re-checked when the
+-- character's spells or level change. Event names differ between clients, so each registration is
+-- guarded; a level-up re-checks again a moment later, after the new spells arrive.
+local availabilityFrame = CreateFrame("Frame")
+local recheckPending = false
+
+local function recheckAvailability()
+	recheckPending = false
+	if not ns.ready then return end
+	local changed = false
+	for _, moduleId in ipairs(ns.moduleOrder) do
+		local module = ns.modules[moduleId]
+		for _, featureId in ipairs(module.featureOrder) do
+			local feature = module.features[featureId]
+			if feature.isAvailable then
+				local before = feature.active
+				ns:ApplyFeature(module, feature)
+				local usable = ns:FeatureUsable(feature)
+				if before ~= feature.active or feature.lastUsable ~= usable then changed = true end
+				feature.lastUsable = usable
+			end
+		end
+	end
+	if changed then ns:NotifyChanged() end
+end
+
+local function queueRecheck(delay)
+	if recheckPending and not delay then return end
+	recheckPending = true
+	C_Timer.After(delay or 0.2, function() ns.SafeCall(recheckAvailability) end)
+end
+
+for _, event in ipairs({ "SPELLS_CHANGED", "PLAYER_LEVEL_UP", "LEARNED_SPELL_IN_SKILL_LINE", "LEARNED_SPELL_IN_TAB" }) do
+	pcall(availabilityFrame.RegisterEvent, availabilityFrame, event)
+end
+availabilityFrame:SetScript("OnEvent", function(_, event)
+	queueRecheck()
+	if event == "PLAYER_LEVEL_UP" then queueRecheck(2) end
 end)

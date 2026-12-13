@@ -25,24 +25,39 @@
 --      (HELPFUL|PLAYER filter + sourceUnit check). Holder, expirationTime and applications/charges
 --      (jumps left) replace the cast guess. Runs on PLAYER_REGEN_ENABLED, ENCOUNTER_END,
 --      GROUP_ROSTER_UPDATE, UNIT_AURA for group units while out of combat, and shortly after a cast.
---   3. Combat payload (best effort): aura APIs can't be called in combat on Forever (the core found
---      every one, including C_UnitAuras.GetAuraDuration, erroring with "Auras cannot be accessed
---      when secret while tainted"), so this tier never calls one. It reads the UNIT_AURA payload
---      (updateInfo.addedAuras / removedAuraInstanceIDs) for group units in combat:
---        * an added aura whose spellId or name is plain and matches PoM, with a plain sourceUnit that
---          is you (or a plain isFromPlayerOrPlayerPet = true), is a jump: the event's unit is the new
---          holder and our clock restarts at 30 s from that moment (each jump resets the duration);
---        * a plain applications/charges count is used; a secret one is passed to FontString:SetText
---          (never read);
---        * our plain auraInstanceID in a plain removedAuraInstanceIDs list on the holder means it
---          left that unit (jumped, or used up / expired).
---      Whether the payload is readable enough is detected per session and shown in status:
---      "supported" after the first PoM jump seen this way in combat.
---      0.7.1: on WoW Forever the whole combat payload is secret (addedAuras, removedAuraInstanceIDs,
---      updatedAuraInstanceIDs, isFullUpdate: ~3,000 combat events, 0 readable). The first combat
---      UNIT_AURA with a secret updateInfo or addedAuras marks tier 3 "not supported on this client"
---      for the session, and from then on combat UNIT_AURA events return at once (no payload work).
---      In combat the tracker stays on tier 1.
+--   3. Display passthrough (0.7.2; replaces 0.7.1's disabled combat-payload tier). Two parts:
+--      a) Per-unit listener (an experiment, measured in /pathpack status): one hidden event frame per
+--         group unit (player + party1-4, or raid1-N), each with RegisterUnitEvent("UNIT_AURA", unit).
+--         Rebuilt on GROUP_ROSTER_UPDATE out of combat (queued until combat ends). In combat:
+--           * every payload field (isFullUpdate, addedAuras, updatedAuraInstanceIDs,
+--             removedAuraInstanceIDs) is checked with issecretvalue / issecrettable first, and each
+--             event counts as readable or secret for that unit;
+--           * a readable payload is walked (added auras, updated IDs re-read with
+--             C_UnitAuras.GetAuraDataByAuraInstanceID); otherwise the unit's slots are read with
+--             GetAuraSlots(unit, "HELPFUL") + GetAuraDataBySlot (coalesced, at most every 0.1 s);
+--           * our PoM = a plain spellId in the buff ID set AND
+--             IsAuraFilteredOutByInstanceID(unit, auraInstanceID, "HELPFUL|PLAYER") returning a plain
+--             false. sourceUnit is never read;
+--           * found: that unit is the holder (its name goes to SetText, secret or not), the time comes
+--             from GetAuraDuration -> Cooldown:SetCooldownFromDurationObject (the client draws it) and
+--             the charges from GetAuraApplicationDisplayCount -> SetText. State: confirmed (live);
+--           * a readable removal of the tracked (plain) auraInstanceID on the holder clears the holder
+--             ("jumped — holder not seen") until the next unit shows it (a jump).
+--         Every API call is wrapped: its first error marks that call unsupported for the session. If
+--         after a combat no payload was readable and no slot read gave a plain aura, the listener
+--         turns itself off for the session and combat UNIT_AURA events return at once (0.7.1's
+--         early-return behavior).
+--      b) Client-drawn overlay: what ElvUI actually uses on Forever for its raid-frame HoT indicators
+--         (oUF.isModern is true there, so oUF's payload path never runs; ElvUI builds AuraContainer
+--         frames instead). One AuraContainer per group unit, each with one aura slot filtered
+--         "HELPFUL|PLAYER" to the PoM buff IDs, stacked over the tracker frame. The client shows the
+--         slot's button only on the unit that has your PoM and wires its icon, duration bar, cooldown
+--         and charge count itself (button:SetIcon / SetDurationBar / SetDurationCooldown /
+--         SetApplicationCount); we only add the unit's name (SetText). Nothing comes back to Lua, so
+--         nothing is decided from it. Built and changed out of combat only, on a host frame parented
+--         to UIParent (never to the tracker frame, so the tracker can't become protected). Any error
+--         turns the overlay off for the session. Option "Client-drawn live overlay" (default on).
+--      Tier 1 (cast timer) stays the fallback whenever tier 3 sees nothing; tier 2 is unchanged.
 --
 -- Display states: active (confirmed), active (estimated: our clock only, dimmer text and "~"),
 -- unconfirmed (our clock ran out in combat: "PoM: last on <name>" + "unconfirmed", gray, until the
@@ -118,10 +133,12 @@ local frame
 --   holderClass  plain class file or nil
 --   expiresAt    plain number (our clock, or the aura's plain expirationTime)
 --   charges      plain number or nil; chargesRaw: secret count (display only)
---   basis        "cast" | "aura" | "payload" | "saved"
---   confirmedAt  when an aura (scan or payload) last confirmed it
+--   basis        "cast" | "aura" | "live" | "saved"
+--   confirmedAt  when an aura (scan or live listener) last confirmed it
 --   castAt       when the cast that made it succeeded
---   instanceID   plain auraInstanceID or nil
+--   instanceID   plain auraInstanceID or nil (only a plain one is ever compared)
+--   liveIIDRaw   the live aura's instance ID as received (may be secret; only passed to aura APIs)
+--   durationObj  duration object from GetAuraDuration (display only); durationSeq bumps per new one
 --   unconfirmed  true: our clock ran out while aura data was restricted
 --   holderLost   true: it left the holder in combat and the new holder wasn't seen
 local pom
@@ -136,16 +153,23 @@ local diag = {
 	castIDs = {}, buffIDs = {}, name = FALLBACK_NAME, nameFrom = "fallback", knownVia = nil,
 	scans = 0, blockedScans = 0, lastScan = nil, lastScanResult = "not scanned yet",
 	auraErrors = 0, lastAuraError = nil,
-	casts = 0, castSecret = 0, sentSecretTarget = 0,
-	-- Tier 3 detection (combat UNIT_AURA payloads on group units)
-	payloadEvents = 0, payloadSecretInfo = 0, payloadSecretList = 0,
-	addedReadable = 0, addedSecretIdentity = 0, addedSecretSource = 0,
-	removedReadable = 0, removedSecret = 0,
-	pomJumpsSeen = 0, pomRemovalsSeen = 0, chargesSecretShown = 0,
-	tier3 = "unknown",      -- "supported" | "unsupported" | "unknown"
-	tier3Why = "no combat UNIT_AURA payload seen yet with a PoM out",
-	lastTier = nil,
+	casts = 0, castSecret = 0, sentSecretTarget = 0, chargesSecretShown = 0,
+	-- Tier 3a: per-unit listener (combat only; see the header)
+	live = {
+		perUnit = {},        -- [unit] = { readable = n, secret = n } combat UNIT_AURA payloads
+		calls = {},          -- [api] = { ok, err, secret, off, lastErr }
+		combatEvents = 0, combats = 0,
+		addedPlainID = 0, addedSecretID = 0, slotAurasPlain = 0, slotAurasSecret = 0,
+		found = 0, jumps = 0, removals = 0, notMine = 0, ownerUnknown = 0, cooldownErr = nil,
+		lastFoundUnit = nil, lastFoundAt = nil,
+	},
+	-- Tier 3b: client-drawn overlay (AuraContainer)
+	overlay = { state = "not built", err = nil, containers = 0, buttons = 0, wired = {}, missing = {} },
 }
+
+local LIVE_APIS = { "GetAuraSlots", "GetAuraDataBySlot", "GetAuraDataByAuraInstanceID",
+	"IsAuraFilteredOutByInstanceID", "GetAuraDuration", "GetAuraApplicationDisplayCount" }
+for _, api in ipairs(LIVE_APIS) do diag.live.calls[api] = { ok = 0, err = 0, secret = 0 } end
 
 local logged = {}
 local function log(text) PathPack:Debug("PoM Tracker: " .. tostring(text), MODULE_ID) end
@@ -158,17 +182,6 @@ end
 ---------------------------------------------------------------------------
 -- Small helpers (secret-safe)
 ---------------------------------------------------------------------------
-local function plain(value)
-	if IsSecret(value) or value == nil then return nil end
-	return value
-end
-
--- "There is a value" without ever comparing a secret: secret counts as present (0.7.1).
-local function hasValue(value)
-	if IsSecret(value) then return true end
-	return value ~= nil
-end
-
 local function safeValue(fn, ...)
 	if type(fn) ~= "function" then return nil end
 	local ok, value = pcall(fn, ...)
@@ -176,23 +189,7 @@ local function safeValue(fn, ...)
 	return value
 end
 
--- t[key] as it is (secret or not); nil when it can't be read.
-local function rawField(t, key)
-	if IsSecret(t) or t == nil or type(t) ~= "table" then return nil end
-	local ok, value = pcall(function() return t[key] end)
-	if not ok then return nil end
-	return value
-end
-
--- t[key] if plain; second result true when it exists but is secret (or unreadable).
-local function plainField(t, key)
-	if IsSecret(t) or t == nil or type(t) ~= "table" then return nil, true end
-	local ok, value = pcall(function() return t[key] end)
-	if not ok then return nil, true end
-	if IsSecret(value) then return nil, true end
-	return value, false
-end
-
+-- Secret value, or a secret table (issecrettable): neither may be compared, tested or indexed.
 local function isSecretTable(t)
 	if IsSecret(t) then return true end
 	if type(issecrettable) == "function" then
@@ -200,6 +197,35 @@ local function isSecretTable(t)
 		if ok and not IsSecret(secret) and secret == true then return true end
 	end
 	return false
+end
+
+-- The value if it's plain, else nil.
+local function plain(value)
+	if isSecretTable(value) or value == nil then return nil end
+	return value
+end
+
+-- "There is a value" without ever comparing a secret: secret counts as present (0.7.1).
+local function hasValue(value)
+	if isSecretTable(value) then return true end
+	return value ~= nil
+end
+
+-- t[key] as it is (secret or not); nil when it can't be read.
+local function rawField(t, key)
+	if isSecretTable(t) or t == nil or type(t) ~= "table" then return nil end
+	local ok, value = pcall(function() return t[key] end)
+	if not ok then return nil end
+	return value
+end
+
+-- t[key] if plain; second result true when it exists but is secret (or unreadable).
+local function plainField(t, key)
+	if isSecretTable(t) or t == nil or type(t) ~= "table" then return nil, true end
+	local ok, value = pcall(function() return t[key] end)
+	if not ok then return nil, true end
+	if isSecretTable(value) then return nil, true end
+	return value, false
 end
 
 -- A plain table copy of a payload list, or nil + "secret" | "absent".
@@ -210,7 +236,7 @@ local function plainList(list)
 	local out, secret = {}, false
 	local ok = pcall(function()
 		for i, v in ipairs(list) do
-			if IsSecret(v) then secret = true end
+			if isSecretTable(v) then secret = true end
 			out[i] = v
 		end
 	end)
@@ -220,11 +246,6 @@ end
 
 local function inCombat()
 	return combatFlag or (InCombatLockdown and InCombatLockdown()) and true or false
-end
-
-local function isGroupUnit(unit)
-	if type(unit) ~= "string" or IsSecret(unit) then return false end
-	return unit == "player" or unit:match("^party%d$") ~= nil or unit:match("^raid%d+$") ~= nil
 end
 
 local function groupUnits()
@@ -626,7 +647,7 @@ local render -- forward
 -- Is the current PoM confirmed by aura data since combat started (or out of combat)?
 local function isConfirmed()
 	if not pom or pom.unconfirmed or pom.holderLost then return false end
-	if pom.basis ~= "aura" and pom.basis ~= "payload" then return false end
+	if pom.basis ~= "aura" and pom.basis ~= "live" then return false end
 	if inCombat() and combatStartedAt and (pom.confirmedAt or 0) < combatStartedAt then return false end
 	return true
 end
@@ -666,7 +687,8 @@ local function fillTooltip(owner)
 	local sr, sg, sb = themeColor("text.secondary", 0.7, 0.7, 0.7)
 	local state = displayState()
 	if state == "confirmed" then
-		GameTooltip:AddLine("Confirmed by aura data" .. (pom.basis == "payload" and " (seen jumping in combat)." or "."), sr, sg, sb, true)
+		GameTooltip:AddLine(pom.basis == "live" and "Confirmed live: the game reported it on this player in combat."
+			or "Confirmed by aura data.", sr, sg, sb, true)
 	elseif state == "estimated" then
 		GameTooltip:AddLine("Estimated: counting down on PathPack's own 30 s clock from your cast or the last jump it saw. Aura data is restricted in combat, so jumps may not be seen.", sr, sg, sb, true)
 	elseif state == "unconfirmed" then
@@ -736,6 +758,15 @@ local function createFrame()
 	f.status:SetJustifyH("LEFT")
 	f.status:SetWordWrap(false)
 
+	-- Tier 3a: the client draws the live time here from a duration object (swipe + countdown numbers
+	-- on the icon); we never read it.
+	f.cd = CreateFrame("Cooldown", nil, f, "CooldownFrameTemplate")
+	f.cd:SetAllPoints(f.icon)
+	if f.cd.SetDrawEdge then f.cd:SetDrawEdge(false) end
+	if f.cd.SetHideCountdownNumbers then f.cd:SetHideCountdownNumbers(false) end
+	if f.cd.EnableMouse then f.cd:EnableMouse(false) end
+	f.cd:Hide()
+
 	f:SetScript("OnEnter", fillTooltip)
 	f:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	return f
@@ -797,6 +828,35 @@ local function setCharges(dim, gray)
 	end
 end
 
+-- Tier 3a time: hands the live duration object to the Cooldown frame once per new object. The object
+-- may be secret; it's only passed on, never read. Returns true while the client draws the time.
+local function showLiveCooldown()
+	local f = frame
+	if f.cdSeq == pom.durationSeq then return f.cdOK end
+	f.cdSeq, f.cdOK = pom.durationSeq, false
+	if type(f.cd.SetCooldownFromDurationObject) ~= "function" then
+		diag.live.cooldownErr = "Cooldown:SetCooldownFromDurationObject isn't on this client"
+		return false
+	end
+	local ok, err = pcall(f.cd.SetCooldownFromDurationObject, f.cd, pom.durationObj)
+	if not ok then
+		diag.live.cooldownErr = tostring(err)
+		logOnce("cooldownErr", "SetCooldownFromDurationObject failed: " .. tostring(err))
+		return false
+	end
+	f.cd:Show()
+	f.cdOK = true
+	return true
+end
+
+local function hideLiveCooldown()
+	local f = frame
+	if f.cdSeq == nil then return end
+	f.cdSeq, f.cdOK = nil, false
+	if f.cd.Clear then pcall(f.cd.Clear, f.cd) end
+	f.cd:Hide()
+end
+
 local function wantShown(state)
 	if not running or state == "hidden" then return false end
 	if state ~= "none" then return true end
@@ -816,6 +876,12 @@ render = function()
 	local f = frame
 	local now = GetTime()
 	f.icon:SetTexture(f.texture or FALLBACK_ICON)
+
+	local liveTime = false
+	if state ~= "none" and state ~= "unconfirmed" and pom.basis == "live" and not pom.holderLost and pom.durationSeq then
+		liveTime = showLiveCooldown()
+	end
+	if not liveTime then hideLiveCooldown() end
 
 	if state == "none" then
 		f.icon:SetDesaturated(true)
@@ -858,13 +924,19 @@ render = function()
 		if left <= 5 then ar, ag, ab = themeColor("buff.warn", 0.9, 0.75, 0.15) end
 		f.bar:SetStatusBarColor(ar, ag, ab, estimated and 0.55 or 1)
 		f.bar:Show()
-		f.time:SetText((estimated and "~" or "") .. formatSeconds(left))
-		if estimated then
-			f.time:SetTextColor(themeColor("buff.estimated", 0.82, 0.82, 0.82))
+		if liveTime then
+			f.time:SetText("live") -- the client draws the live time on the icon
+			f.time:SetTextColor(themeColor("accent", 0.25, 0.76, 0.79))
+			f.time:Show()
 		else
-			f.time:SetTextColor(themeColor("text.primary", 1, 1, 1))
+			f.time:SetText((estimated and "~" or "") .. formatSeconds(left))
+			if estimated then
+				f.time:SetTextColor(themeColor("buff.estimated", 0.82, 0.82, 0.82))
+			else
+				f.time:SetTextColor(themeColor("text.primary", 1, 1, 1))
+			end
+			f.time:Show()
 		end
-		f.time:Show()
 		f.status:Hide()
 	end
 	if not f:IsShown() then f:Show() end
@@ -934,38 +1006,29 @@ local function onCast(spellID)
 	render()
 end
 
--- Tier 2/3: a PoM aura seen on `unit`. info = { expiresAt (plain, optional), charges, chargesRaw,
--- instanceID, maxCharges }. basis: "aura" | "payload".
-local function onAuraSeen(unit, info, basis)
+-- Tier 2: a PoM aura seen on `unit` by the aura scan. info = { expiresAt (plain, optional), charges,
+-- chargesRaw, instanceID }.
+local function onAuraSeen(unit, info)
 	local now = GetTime()
 	if not pom then pom = { castAt = now - DURATION, maxCharges = MAX_CHARGES } end
 	local prevUnit = pom.holderUnit
 	local moved = not (prevUnit and safeValue(UnitIsUnit, prevUnit, unit))
-	-- The first aura right after our cast is the cast landing, not a jump.
-	local landing = pom.basis == "cast" and not pom.holderLost and pom.castAt ~= nil and (now - pom.castAt) < 2
 	setHolder(holderFromUnit(unit))
-	if info.expiresAt then
-		pom.expiresAt = info.expiresAt
-	elseif basis == "payload" then
-		pom.expiresAt = now + DURATION -- an added aura in combat is a fresh jump: the duration resets
-	end
-	pom.expiresAt = pom.expiresAt or (now + DURATION)
+	pom.expiresAt = info.expiresAt or pom.expiresAt or (now + DURATION)
 	if info.charges then
 		pom.charges, pom.chargesRaw = info.charges, nil
 		if info.charges > (pom.maxCharges or MAX_CHARGES) then pom.maxCharges = info.charges end
 	elseif hasValue(info.chargesRaw) then
 		pom.charges, pom.chargesRaw = nil, info.chargesRaw
 		diag.chargesSecretShown = diag.chargesSecretShown + 1
-	elseif basis == "payload" and moved and not landing and not pom.jumpCounted and pom.charges and pom.charges > 1 then
-		pom.charges = pom.charges - 1 -- a jump uses one charge
 	end
-	pom.jumpCounted = nil
 	if info.instanceID then
 		pom.instanceID = info.instanceID
 	elseif moved then
 		pom.instanceID = nil -- the old holder's instance ID means nothing on the new holder
 	end
-	pom.basis, pom.confirmedAt, pom.unconfirmed = basis, now, nil
+	pom.liveIIDRaw, pom.durationObj, pom.durationSeq = nil, nil, nil
+	pom.basis, pom.confirmedAt, pom.unconfirmed = "aura", now, nil
 	render()
 end
 
@@ -1021,7 +1084,7 @@ local function scanNow(why)
 	local result, a, b = scanGroup()
 	diag.lastScanResult = result .. ((result == "blocked") and (" (" .. tostring(a) .. ")") or "") .. " [" .. why .. "]"
 	if result == "found" then
-		onAuraSeen(a, b, "aura")
+		onAuraSeen(a, b)
 	elseif result == "none" then
 		if pom and pom.basis == "cast" and pom.castAt and (GetTime() - pom.castAt) < CAST_GRACE then return end
 		if pom then clearPoM("aura scan found no PoM from you (" .. why .. ")") end
@@ -1049,15 +1112,24 @@ local function scanAfter(delays, why)
 end
 
 ---------------------------------------------------------------------------
--- Tier 3: UNIT_AURA payload in combat (no aura API calls)
+-- Tier 3a: per-unit listener (combat only). See the header.
 ---------------------------------------------------------------------------
-local function setTier3(state, why)
-	if diag.tier3 == "supported" then return end -- once seen working, it stays supported this session
-	if diag.tier3 ~= state then
-		diag.tier3, diag.tier3Why = state, why
-		log(("tier 3 (combat UNIT_AURA payload): %s — %s."):format(state, why))
-	end
-end
+local SLOT_DELAY = 0.1      -- slot reads are coalesced: at most once per this many seconds
+local MAX_SLOTS = 40
+local LIVE_OFF_WHY = "no payload was readable and no aura read gave a plain spell ID in combat"
+local PAYLOAD_LISTS = { added = "addedAuras", updated = "updatedAuraInstanceIDs", removed = "removedAuraInstanceIDs" }
+
+local live = {
+	frames = {},            -- [unit] = hidden event frame with RegisterUnitEvent("UNIT_AURA", unit)
+	units = {},             -- units watched now
+	off = false,            -- short-circuit for the session (every path secret or erroring)
+	offWhy = nil,
+	rebuildPending = false, -- roster changed in combat: rebuild when it ends
+	dirty = {},             -- [unit] = true: read its slots at the next flush
+	flushPending = false,
+	combatEvents = 0,       -- combat UNIT_AURA events in the current combat
+}
+local liveSeq = 0           -- numbers each duration object handed to the Cooldown frame
 
 local function containsID(list, id)
 	for _, v in ipairs(list) do
@@ -1066,92 +1138,616 @@ local function containsID(list, id)
 	return false
 end
 
--- Tier 3 off for the session: the combat payload is secret on this client (0.7.1).
-local payloadOff = false
-local PAYLOAD_SECRET_WHY = "not supported on this client (combat aura payload is secret)"
-
-local function disablePayload(what)
-	payloadOff = true
-	diag.tier3, diag.tier3Why = "unsupported", PAYLOAD_SECRET_WHY
-	log(("tier 3 off for this session: %s is secret in combat; combat UNIT_AURA events are ignored from now on (tier 1 in combat)."):format(what))
+local function packed(ok, ...)
+	return ok, select("#", ...), { ... }
 end
 
-local function processPayload(unit, updateInfo)
-	diag.payloadEvents = diag.payloadEvents + 1
-	if isSecretTable(updateInfo) then
-		diag.payloadSecretInfo = diag.payloadSecretInfo + 1
-		disablePayload("UNIT_AURA updateInfo")
+-- C_UnitAuras[api](...) for tier 3a. Returns true, n, results | false. The first error marks the
+-- call unsupported for the session: it isn't tried again.
+local function liveCall(api, ...)
+	local c = diag.live.calls[api]
+	if c.off then return false end
+	local fn = C_UnitAuras and C_UnitAuras[api]
+	if type(fn) ~= "function" then
+		c.off, c.lastErr = true, "not on this client"
+		return false
+	end
+	local ok, n, r = packed(pcall(fn, ...))
+	if not ok then
+		c.err, c.off, c.lastErr = c.err + 1, true, tostring(r[1])
+		log(("tier 3: C_UnitAuras.%s errored in combat (%s); not used again this session."):format(api, c.lastErr))
+		return false
+	end
+	c.ok = c.ok + 1
+	return true, n, r
+end
+
+-- Is this aura instance cast by you? A plain answer from the client: true / false / nil (unknown).
+local function ownedByPlayer(unit, iidRaw)
+	local ok, _, r = liveCall("IsAuraFilteredOutByInstanceID", unit, iidRaw, "HELPFUL|PLAYER")
+	if not ok then return nil end
+	local filteredOut = r[1]
+	if IsSecret(filteredOut) then
+		local c = diag.live.calls.IsAuraFilteredOutByInstanceID
+		c.secret = c.secret + 1
+		return nil
+	end
+	if filteredOut == false then return true end
+	if filteredOut == true then return false end
+	return nil
+end
+
+-- Is `aura` (on `unit`) your PoM? Returns true, auraInstanceID-as-received | false. The decision uses
+-- only a plain spellId and the plain ownership answer; sourceUnit is never read.
+local function liveMatch(unit, aura, fromSlots)
+	local L = diag.live
+	if isSecretTable(aura) then
+		if fromSlots then L.slotAurasSecret = L.slotAurasSecret + 1 else L.addedSecretID = L.addedSecretID + 1 end
+		return false
+	end
+	if type(aura) ~= "table" then return false end
+	local spellId, idSecret = plainField(aura, "spellId")
+	if idSecret then
+		if fromSlots then L.slotAurasSecret = L.slotAurasSecret + 1 else L.addedSecretID = L.addedSecretID + 1 end
+		return false
+	end
+	if fromSlots then L.slotAurasPlain = L.slotAurasPlain + 1 else L.addedPlainID = L.addedPlainID + 1 end
+	if type(spellId) ~= "number" or not (buffIDs[spellId] or castIDs[spellId]) then return false end
+	local iidRaw = rawField(aura, "auraInstanceID")
+	if not hasValue(iidRaw) then return false end
+	local mine = ownedByPlayer(unit, iidRaw)
+	if mine == nil then
+		L.ownerUnknown = L.ownerUnknown + 1
+		return false
+	end
+	if not mine then
+		L.notMine = L.notMine + 1
+		return false
+	end
+	return true, iidRaw
+end
+
+-- (d) Your PoM is on `unit` now. aura: its data table when we have one (plain fields used, if any).
+-- force: re-read time and charges even if it's the aura already shown.
+local function onLiveFound(unit, iidRaw, aura, force)
+	local now = GetTime()
+	local L = diag.live
+	L.found = L.found + 1
+	L.lastFoundUnit, L.lastFoundAt = unit, now
+	local fresh = pom == nil
+	if fresh then pom = { castAt = now - DURATION, maxCharges = MAX_CHARGES } end
+	local prevUnit = pom.holderUnit
+	local moved = pom.holderLost or not (prevUnit and safeValue(UnitIsUnit, prevUnit, unit))
+	-- The first aura right after our cast is the cast landing, not a jump.
+	local landing = pom.basis == "cast" and pom.castAt ~= nil and (now - pom.castAt) < 2
+	local iidPlain = plain(iidRaw)
+	local refresh = force or moved or pom.basis ~= "live" or (iidPlain ~= nil and iidPlain ~= pom.instanceID)
+	if not refresh then return end -- already showing this aura
+
+	-- A jump: it moved from a holder we knew (or one it was seen leaving) to this unit.
+	local jumped = moved and not landing and not fresh and (prevUnit ~= nil or pom.holderLost == true)
+	if jumped then
+		L.jumps = L.jumps + 1
+		log(("tier 3: PoM jump followed live to %s."):format(unit))
+	elseif pom.basis ~= "live" then
+		log(("tier 3: PoM seen live on %s."):format(unit))
+	end
+	setHolder(holderFromUnit(unit))
+	pom.instanceID, pom.liveIIDRaw = iidPlain, iidRaw
+
+	-- Time: a plain expirationTime if the aura gives one; else a fresh 30 s on a jump (each jump resets
+	-- the duration). The client draws the real time from the duration object below.
+	local expiration = aura and plainField(aura, "expirationTime")
+	if type(expiration) == "number" and expiration > now then
+		pom.expiresAt = expiration
+	elseif moved or not pom.expiresAt then
+		pom.expiresAt = now + DURATION
+	end
+	local ok, _, r = liveCall("GetAuraDuration", unit, iidRaw)
+	if ok and hasValue(r[1]) then
+		liveSeq = liveSeq + 1
+		pom.durationObj, pom.durationSeq = r[1], liveSeq
+	else
+		pom.durationObj, pom.durationSeq = nil, nil
+	end
+
+	-- Charges: plain applications if readable; else the client's display string (SetText only).
+	local charges, chargesRaw = nil, nil
+	if aura then charges, chargesRaw = auraCharges(aura) end
+	local shown = false
+	if charges then
+		pom.charges, pom.chargesRaw, shown = charges, nil, true
+	else
+		local got, _, c = liveCall("GetAuraApplicationDisplayCount", unit, iidRaw, 1, 99)
+		if got then
+			local text = c[1]
+			if IsSecret(text) then
+				pom.charges, pom.chargesRaw, shown = nil, text, true
+				diag.chargesSecretShown = diag.chargesSecretShown + 1
+			elseif tonumber(text) then
+				pom.charges, pom.chargesRaw, shown = tonumber(text), nil, true
+			end
+		end
+		if not shown and hasValue(chargesRaw) then
+			pom.charges, pom.chargesRaw, shown = nil, chargesRaw, true
+		end
+	end
+	if not shown and jumped and not pom.jumpCharged and pom.charges and pom.charges > 1 then
+		pom.charges, pom.chargesRaw = pom.charges - 1, nil -- a jump uses one charge
+	end
+	pom.jumpCharged = nil
+	pom.basis, pom.confirmedAt, pom.unconfirmed, pom.holderLost = "live", now, nil, nil
+	render()
+end
+
+-- (e) Your PoM left the holder (a readable removal, or a complete slot read without it). Until the
+-- next unit shows it, the holder is unknown.
+local function onLiveRemoved(unit)
+	local now = GetTime()
+	diag.live.removals = diag.live.removals + 1
+	if (pom.charges and pom.charges <= 1) or now >= pom.expiresAt - EXPIRE_SLACK then
+		clearPoM(("left %s in combat with no charges or time left (used up or expired)"):format(unit))
 		return
 	end
-	if updateInfo == nil or type(updateInfo) ~= "table" then return end
+	pom.holderLost = true
+	pom.instanceID, pom.liveIIDRaw, pom.durationObj, pom.durationSeq = nil, nil, nil, nil
+	pom.expiresAt = now + DURATION -- it jumped: the duration resets on the next holder
+	pom.chargesRaw = nil
+	if pom.charges and pom.charges > 1 then pom.charges = pom.charges - 1 end
+	pom.jumpCharged = true -- the find on the next holder mustn't take this charge off again
+	render()
+end
 
-	-- Added auras: a readable PoM from you is a jump onto this unit.
-	local added, addedStatus = plainList(rawField(updateInfo, "addedAuras"))
-	if addedStatus == "secret" then
-		diag.payloadSecretList = diag.payloadSecretList + 1
-		disablePayload("updateInfo.addedAuras")
+local function isLiveHolder(unit)
+	return pom ~= nil and pom.basis == "live" and not pom.holderLost and pom.holderUnit ~= nil
+		and safeValue(UnitIsUnit, unit, pom.holderUnit) == true
+end
+
+-- Reads `unit`'s helpful auras by slot. Returns true when your PoM was found.
+local function scanSlots(unit)
+	local ok, n, r = liveCall("GetAuraSlots", unit, "HELPFUL")
+	if not ok then return false end
+	-- r[1] is the continuation token, r[2..n] the slots: passed on as received, never inspected.
+	local complete = true
+	for i = 2, min(n, MAX_SLOTS + 1) do
+		local got, _, a = liveCall("GetAuraDataBySlot", unit, r[i])
+		if not got then return false end
+		local aura = a[1]
+		local hit, iidRaw = liveMatch(unit, aura, true)
+		if hit then
+			onLiveFound(unit, iidRaw, aura)
+			return true
+		end
+		if isSecretTable(aura) or (type(aura) == "table" and select(2, plainField(aura, "spellId"))) then complete = false end
+	end
+	-- Every aura on the holder was readable and none is your PoM: it left.
+	if complete and isLiveHolder(unit) then onLiveRemoved(unit) end
+	return false
+end
+
+local function flushSlots()
+	live.flushPending = false
+	if not running or not known or live.off or canReadAuras() then
+		wipe(live.dirty)
 		return
-	elseif added then
-		for _, aura in ipairs(added) do
-			if isSecretTable(aura) then
-				diag.addedSecretIdentity = diag.addedSecretIdentity + 1
-				if pom then setTier3("unsupported", "added aura tables are secret in combat") end
-			else
-				local spellId, idSecret = plainField(aura, "spellId")
-				local name, nameSecret = plainField(aura, "name")
-				if idSecret and (nameSecret or name == nil) then
-					diag.addedSecretIdentity = diag.addedSecretIdentity + 1
-					if pom then setTier3("unsupported", "added auras' spellId and name are secret in combat") end
-				else
-					diag.addedReadable = diag.addedReadable + 1
-					if isPoMAura(spellId, name) then
-						local mine = auraFromPlayer(aura)
-						if mine == nil then
-							diag.addedSecretSource = diag.addedSecretSource + 1
-							setTier3("unsupported", "a PoM was added but its source is secret, so it can't be told apart from another priest's")
-						elseif mine then
-							local info = { instanceID = plain(rawField(aura, "auraInstanceID")) }
-							local expiration = plainField(aura, "expirationTime")
-							if type(expiration) == "number" and expiration > 0 then info.expiresAt = expiration end
-							info.charges, info.chargesRaw = auraCharges(aura)
-							diag.pomJumpsSeen = diag.pomJumpsSeen + 1
-							setTier3("supported", ("PoM seen landing on %s in combat (spellId %s, name %s, charges %s)"):format(unit,
-								idSecret and "secret" or "plain", nameSecret and "secret" or "plain",
-								info.charges and "plain" or (hasValue(info.chargesRaw) and "secret, shown via SetText" or "absent")))
-							onAuraSeen(unit, info, "payload")
-						end
-					end
+	end
+	for unit in pairs(live.dirty) do
+		live.dirty[unit] = nil
+		if scanSlots(unit) then break end -- one PoM per priest
+	end
+	wipe(live.dirty)
+end
+
+local function markDirty(unit)
+	local calls = diag.live.calls
+	if calls.GetAuraSlots.off or calls.GetAuraDataBySlot.off then return end
+	live.dirty[unit] = true
+	if live.flushPending then return end
+	live.flushPending = true
+	C_Timer.After(SLOT_DELAY, protect(flushSlots))
+end
+
+-- (b) The payload as plain lists, or nil when any part of it is secret. Each field is checked for
+-- secrecy before anything else touches it.
+local function readPayload(info)
+	if isSecretTable(info) or type(info) ~= "table" then return nil end
+	local full = rawField(info, "isFullUpdate")
+	if isSecretTable(full) then return nil end
+	local p = { full = (full == true) }
+	for key, field in pairs(PAYLOAD_LISTS) do
+		local list, status = plainList(rawField(info, field))
+		if status == "secret" then return nil end
+		p[key] = list or {}
+	end
+	return p
+end
+
+-- A combat UNIT_AURA on `unit` (the listener's own plain unit token).
+local function processLive(unit, info)
+	local L = diag.live
+	L.combatEvents = L.combatEvents + 1
+	live.combatEvents = live.combatEvents + 1
+	local u = L.perUnit[unit]
+	if not u then
+		u = { readable = 0, secret = 0, none = 0 }
+		L.perUnit[unit] = u
+	end
+	local p
+	if isSecretTable(info) then
+		u.secret = u.secret + 1
+	elseif info == nil then
+		u.none = u.none + 1
+	else
+		p = readPayload(info)
+		if p then u.readable = u.readable + 1 else u.secret = u.secret + 1 end
+	end
+
+	if p and not p.full then
+		-- (e) a readable removal of the tracked aura on the holder
+		if pom and pom.instanceID and not pom.holderLost and pom.holderUnit
+			and safeValue(UnitIsUnit, unit, pom.holderUnit) == true and containsID(p.removed, pom.instanceID) then
+			onLiveRemoved(unit)
+		end
+		-- (c) added auras, then updated ones (re-read by instance ID)
+		for _, aura in ipairs(p.added) do
+			local hit, iidRaw = liveMatch(unit, aura, false)
+			if hit then
+				onLiveFound(unit, iidRaw, aura)
+				return
+			end
+		end
+		for _, id in ipairs(p.updated) do
+			local ok, _, r = liveCall("GetAuraDataByAuraInstanceID", unit, id)
+			if not ok then break end
+			local hit, iidRaw = liveMatch(unit, r[1], true)
+			if hit then
+				onLiveFound(unit, iidRaw, r[1], true)
+				return
+			end
+		end
+		return
+	end
+	-- Full update, or a payload that can't be read: read the unit's slots (coalesced).
+	markDirty(unit)
+end
+
+-- After a combat: if no path gave anything usable, stop working on combat events for the session.
+local function evaluateLive()
+	local L = diag.live
+	if live.off or live.combatEvents == 0 then
+		live.combatEvents = 0
+		return
+	end
+	live.combatEvents = 0
+	L.combats = L.combats + 1
+	local readable = false
+	for _, u in pairs(L.perUnit) do
+		if u.readable > 0 then readable = true break end
+	end
+	local calls = L.calls
+	local payloadUseful = readable and (L.addedPlainID > 0 or L.addedSecretID == 0)
+	local slotsUseful = L.slotAurasPlain > 0 and not calls.GetAuraSlots.off and not calls.GetAuraDataBySlot.off
+	if (payloadUseful or slotsUseful) and not calls.IsAuraFilteredOutByInstanceID.off then return end
+	live.off = true
+	live.offWhy = LIVE_OFF_WHY
+	if calls.IsAuraFilteredOutByInstanceID.off then live.offWhy = "the ownership check (IsAuraFilteredOutByInstanceID) errored" end
+	log(("tier 3 listener off for this session: %s. Combat UNIT_AURA events return at once from now on (tier 1 in combat)."):format(live.offWhy))
+end
+
+local function watchedUnits()
+	local units = {}
+	if IsInRaid and IsInRaid() then
+		local n = safeValue(GetNumGroupMembers) or 0
+		for i = 1, min(n, 40) do units[#units + 1] = "raid" .. i end
+	end
+	if #units == 0 then
+		units[1] = "player"
+		local n = (GetNumSubgroupMembers and safeValue(GetNumSubgroupMembers)) or 0
+		for i = 1, min(n, 4) do units[#units + 1] = "party" .. i end
+	end
+	return units
+end
+
+local function onUnitAura(self, _, _, updateInfo)
+	if not running or not known then return end
+	local unit = self.ppUnit -- the listener's own plain unit; the event's unit argument isn't used
+	if canReadAuras() then
+		-- Out of combat (tier 2): rescan while a PoM is out; with none, only when the payload shows one.
+		if pom then
+			scheduleScan("UNIT_AURA")
+		else
+			local added = plainList(rawField(updateInfo, "addedAuras"))
+			for _, aura in ipairs(added or {}) do
+				if not isSecretTable(aura) and isPoMAura(plainField(aura, "spellId"), (plainField(aura, "name"))) then
+					scheduleScan("UNIT_AURA (PoM added)")
+					break
 				end
 			end
 		end
+		return
 	end
+	if live.off then return end -- off for the session: nothing to do in combat (0.7.1's early return)
+	processLive(unit, updateInfo)
+end
 
-	-- Removed: our plain instance ID on the holder means it left that unit.
-	if not (pom and pom.instanceID and pom.holderUnit) then return end
-	if not safeValue(UnitIsUnit, unit, pom.holderUnit) then return end
-	local removed, removedStatus = plainList(rawField(updateInfo, "removedAuraInstanceIDs"))
-	if removedStatus == "secret" then
-		diag.removedSecret = diag.removedSecret + 1
-	elseif removed then
-		diag.removedReadable = diag.removedReadable + 1
-		if containsID(removed, pom.instanceID) then
-			diag.pomRemovalsSeen = diag.pomRemovalsSeen + 1
-			local now = GetTime()
-			if now >= pom.expiresAt - EXPIRE_SLACK or (pom.charges and pom.charges <= 1) then
-				clearPoM(("left %s in combat with no time or charges left (expired or used up)"):format(unit))
-				return
-			end
-			-- It jumped; the new holder wasn't seen (yet). Each jump resets the duration.
-			pom.holderLost = true
-			pom.instanceID = nil
-			pom.expiresAt = now + DURATION
-			if pom.charges then pom.charges = pom.charges - 1 end
-			pom.jumpCounted = true -- the add on the new holder mustn't count this jump again
-			pom.chargesRaw = nil
-			pom.basis = "cast"
-			render()
+local function stopListeners()
+	for _, f in pairs(live.frames) do f:UnregisterAllEvents() end
+	wipe(live.dirty)
+	live.units = {}
+end
+
+---------------------------------------------------------------------------
+-- Tier 3b: client-drawn overlay (AuraContainer). See the header.
+---------------------------------------------------------------------------
+local OVERLAY_SLOT = "pom"
+local overlay = { host = nil, containers = {}, off = false, pending = false }
+
+local function overlayFail(what, err)
+	overlay.off = true
+	diag.overlay.state = "off for this session"
+	diag.overlay.err = what .. ": " .. tostring(err)
+	log("client overlay off for this session (" .. diag.overlay.err .. ").")
+	if overlay.host then pcall(overlay.host.Hide, overlay.host) end
+end
+
+local function overlayCandidates()
+	local ids = {}
+	for id in pairs(buffIDs) do ids[id] = true end
+	return { includeSpellIDs = ids }
+end
+
+-- The host follows the tracker frame (position and scale), out of combat only.
+local function syncOverlay()
+	if not (overlay.host and frame) then return end
+	if inCombat() then
+		overlay.pending = true
+		return
+	end
+	local point, _, relativePoint, x, y = frame:GetPoint(1)
+	overlay.host:ClearAllPoints()
+	if point then
+		overlay.host:SetPoint(point, UIParent, relativePoint or point, x or 0, y or 0)
+	else
+		overlay.host:SetPoint(DEFAULT_POINT[1], UIParent, DEFAULT_POINT[2], DEFAULT_POINT[3], DEFAULT_POINT[4])
+	end
+	overlay.host:SetScale(frame:GetScale() or 1)
+	overlay.host:SetFrameLevel((frame:GetFrameLevel() or 1) + 20)
+end
+
+local function setOverlayName(c, b)
+	local _, raw = unitName(c.ppUnit)
+	if hasValue(raw) then b.ppName:SetText(raw) else b.ppName:SetText("") end -- may be secret: the client draws it
+	local r, g, bl = classColor(unitClass(c.ppUnit))
+	if not r then r, g, bl = themeColor("text.primary", 1, 1, 1) end
+	b.ppName:SetTextColor(r, g, bl)
+	b.ppCount:SetShown(option("showCharges") and true or false)
+end
+
+local function styleOverlayButton(b)
+	local r, g, bl = themeColor("panel.background", 0.08, 0.08, 0.08, 1)
+	b.ppBg:SetColorTexture(r, g, bl, 1) -- opaque: it covers the tracker's own (estimated) line
+	for _, edge in ipairs(b.ppEdges) do edge:SetColorTexture(themeColor("accent", 0.25, 0.76, 0.79, 1)) end
+	setFont(b.ppName, 0)
+	setFont(b.ppCount, 0)
+	setFont(b.ppTag, -1)
+	b.ppTag:SetTextColor(themeColor("accent", 0.25, 0.76, 0.79, 1))
+	b.ppCount:SetTextColor(themeColor("text.primary", 1, 1, 1))
+	b.ppBarBg:SetColorTexture(themeColor("switch.off", 1, 1, 1, 0.16))
+	local ar, ag, ab = themeColor("accent", 0.25, 0.76, 0.79)
+	b.ppBar:SetStatusBarColor(ar, ag, ab, 1)
+end
+
+-- The client calls this when it creates the slot's button. We build the look; the client fills it.
+local function initOverlayButton(c, b)
+	local d = diag.overlay
+	d.buttons = d.buttons + 1
+	local function wire(method, ...)
+		local fn = b[method]
+		if type(fn) ~= "function" then
+			d.missing[method] = "not on this client"
+			return false
+		end
+		local ok, err = pcall(fn, b, ...)
+		if not ok then
+			d.missing[method] = tostring(err)
+			return false
+		end
+		d.wired[method] = true
+		return true
+	end
+	b:ClearAllPoints()
+	b:SetPoint("TOPLEFT", c, "TOPLEFT", 0, 0)
+	b:SetSize(FRAME_W, FRAME_H)
+	wire("SetMouseMotionEnabled", false) -- clicks and tooltips go to the tracker frame below
+	if b.EnableMouse then pcall(b.EnableMouse, b, false) end
+
+	b.ppBg = b:CreateTexture(nil, "BACKGROUND")
+	b.ppBg:SetAllPoints(b)
+	b.ppEdges = {}
+	for i = 1, 4 do b.ppEdges[i] = b:CreateTexture(nil, "BORDER") end
+	b.ppEdges[1]:SetPoint("TOPLEFT"); b.ppEdges[1]:SetPoint("TOPRIGHT"); b.ppEdges[1]:SetHeight(1)
+	b.ppEdges[2]:SetPoint("BOTTOMLEFT"); b.ppEdges[2]:SetPoint("BOTTOMRIGHT"); b.ppEdges[2]:SetHeight(1)
+	b.ppEdges[3]:SetPoint("TOPLEFT"); b.ppEdges[3]:SetPoint("BOTTOMLEFT"); b.ppEdges[3]:SetWidth(1)
+	b.ppEdges[4]:SetPoint("TOPRIGHT"); b.ppEdges[4]:SetPoint("BOTTOMRIGHT"); b.ppEdges[4]:SetWidth(1)
+
+	b.ppIcon = b:CreateTexture(nil, "ARTWORK")
+	b.ppIcon:SetPoint("LEFT", b, "LEFT", PAD, 0)
+	b.ppIcon:SetSize(ICON_SIZE, ICON_SIZE)
+	b.ppIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	if not wire("SetIcon", b.ppIcon) then b.ppIcon:SetTexture(frame and frame.texture or FALLBACK_ICON) end
+
+	b.ppCount = b:CreateFontString(nil, "OVERLAY")
+	b.ppCount:SetPoint("TOPRIGHT", b, "TOPRIGHT", -5, -5)
+	b.ppCount:SetJustifyH("RIGHT")
+	b.ppName = b:CreateFontString(nil, "OVERLAY")
+	b.ppName:SetPoint("TOPLEFT", b.ppIcon, "TOPRIGHT", 6, -1)
+	b.ppName:SetPoint("RIGHT", b, "RIGHT", -28, 0)
+	b.ppName:SetJustifyH("LEFT")
+	if b.ppName.SetWordWrap then b.ppName:SetWordWrap(false) end
+	b.ppTag = b:CreateFontString(nil, "OVERLAY")
+	b.ppTag:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -5, 5)
+	b.ppTag:SetJustifyH("RIGHT")
+	b.ppTag:SetText("live")
+
+	b.ppBar = CreateFrame("StatusBar", nil, b)
+	b.ppBar:SetPoint("BOTTOMLEFT", b.ppIcon, "BOTTOMRIGHT", 6, 2)
+	b.ppBar:SetPoint("RIGHT", b.ppTag, "LEFT", -4, 0)
+	b.ppBar:SetHeight(BAR_H)
+	b.ppBar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+	if b.ppBar.EnableMouse then b.ppBar:EnableMouse(false) end
+	b.ppBarBg = b.ppBar:CreateTexture(nil, "BACKGROUND")
+	b.ppBarBg:SetAllPoints(b.ppBar)
+	if not wire("SetDurationBar", b.ppBar) then b.ppBar:Hide() end
+
+	b.ppCd = CreateFrame("Cooldown", nil, b, "CooldownFrameTemplate")
+	b.ppCd:SetAllPoints(b.ppIcon)
+	if b.ppCd.SetDrawEdge then b.ppCd:SetDrawEdge(false) end
+	if b.ppCd.SetHideCountdownNumbers then b.ppCd:SetHideCountdownNumbers(false) end
+	if b.ppCd.EnableMouse then b.ppCd:EnableMouse(false) end
+	wire("SetDurationCooldown", b.ppCd)
+	wire("SetApplicationCount", b.ppCount)
+
+	c.ppButtons[#c.ppButtons + 1] = b
+	styleOverlayButton(b)
+	setOverlayName(c, b)
+end
+
+local function newContainer(unit)
+	local ok, c = pcall(CreateFrame, "AuraContainer", nil, overlay.host,
+		"CustomAuraContainerTemplate, DisableUntrustedLayoutScriptsTemplate")
+	if not ok or type(c) ~= "table" then
+		overlayFail("CreateFrame(\"AuraContainer\")", ok and "returned nothing" or c)
+		return nil
+	end
+	c.ppUnit, c.ppButtons = unit, {}
+	local sortMethods, sortDirections = _G.AuraContainerSortMethod, _G.AuraContainerSortDirection
+	local setupOK, err = pcall(function()
+		c:Hide()
+		c:SetAllPoints(overlay.host)
+		c:SetUnit(unit)
+		if c.SetEnabled then c:SetEnabled(true) end
+		c:Show()
+		c:AddAuraSlot(OVERLAY_SLOT, "HELPFUL|PLAYER", {
+			initializeFrame = function(button)
+				local fine, why = pcall(initOverlayButton, c, button)
+				if not fine then
+					diag.overlay.err = "button setup: " .. tostring(why)
+					logOnce("overlayButton", "client overlay: " .. diag.overlay.err)
+				end
+			end,
+			candidateFilters = overlayCandidates(),
+			sortMethod = type(sortMethods) == "table" and sortMethods.Default or nil,
+			sortDirection = type(sortDirections) == "table" and sortDirections.Normal or nil,
+		})
+	end)
+	if not setupOK then
+		overlayFail("AuraContainer setup", err)
+		return nil
+	end
+	diag.overlay.containers = diag.overlay.containers + 1
+	return c
+end
+
+-- Builds or updates the overlay for the watched units. Out of combat only (queued otherwise).
+local function rebuildOverlay()
+	if overlay.off then return end
+	if inCombat() then
+		overlay.pending = true
+		return
+	end
+	overlay.pending = false
+	if not (running and known and option("liveOverlay")) then
+		if overlay.host then overlay.host:Hide() end
+		diag.overlay.state = option("liveOverlay") and "idle (tracker not running)" or "off (option)"
+		return
+	end
+	if not overlay.host then
+		if type(_G.AuraContainerSortMethod) ~= "table" then
+			overlay.off = true
+			diag.overlay.state = "not on this client (no AuraContainer frames)"
+			return
+		end
+		overlay.host = CreateFrame("Frame", "PathPackPriestPoMOverlay", UIParent)
+		overlay.host:SetSize(FRAME_W, FRAME_H)
+		overlay.host:SetFrameStrata("MEDIUM")
+	end
+	syncOverlay()
+	overlay.host:Show()
+	local want = {}
+	for _, unit in ipairs(live.units) do want[unit] = true end
+	for unit, c in pairs(overlay.containers) do
+		if not want[unit] then
+			pcall(function()
+				if c.SetEnabled then c:SetEnabled(false) end
+				c:Hide()
+			end)
 		end
 	end
+	local candidates = overlayCandidates()
+	for _, unit in ipairs(live.units) do
+		local c = overlay.containers[unit]
+		if not c then
+			c = newContainer(unit)
+			if not c then return end
+			overlay.containers[unit] = c
+		else
+			local ok, err = pcall(function()
+				c:SetUnit(unit)
+				if c.SetEnabled then c:SetEnabled(true) end
+				c:Show()
+				if c.SetAuraSlotCandidateFilters then c:SetAuraSlotCandidateFilters(OVERLAY_SLOT, candidates) end
+				if c.UpdateAllAuras then c:UpdateAllAuras() end
+			end)
+			if not ok then
+				overlayFail("AuraContainer update", err)
+				return
+			end
+		end
+		for _, b in ipairs(c.ppButtons) do
+			setOverlayName(c, b)
+			styleOverlayButton(b)
+		end
+	end
+	diag.overlay.state = ("active on %d unit%s"):format(#live.units, #live.units == 1 and "" or "s")
+end
+
+local function hideOverlay()
+	if overlay.host and not inCombat() then overlay.host:Hide() end
+	if not overlay.off then diag.overlay.state = "idle (tracker not running)" end
+end
+
+-- Roster: one listener (and one overlay container) per group unit. Out of combat only.
+local function rebuildListeners()
+	if inCombat() then
+		live.rebuildPending = true
+		return
+	end
+	live.rebuildPending = false
+	if not (running and known) then
+		stopListeners()
+		hideOverlay()
+		return
+	end
+	local units = watchedUnits()
+	local want = {}
+	for _, unit in ipairs(units) do want[unit] = true end
+	for unit, f in pairs(live.frames) do
+		if not want[unit] then f:UnregisterAllEvents() end
+	end
+	for _, unit in ipairs(units) do
+		local f = live.frames[unit]
+		if not f then
+			f = CreateFrame("Frame")
+			f:Hide() -- hidden frames still get their events
+			f.ppUnit = unit
+			f:SetScript("OnEvent", protect(onUnitAura))
+			live.frames[unit] = f
+		end
+		f:UnregisterAllEvents()
+		PathPack.SafeRegisterEvent(f, "UNIT_AURA", unit)
+	end
+	live.units = units
+	rebuildOverlay()
 end
 
 ---------------------------------------------------------------------------
@@ -1183,6 +1779,7 @@ local function onUpdate(_, elapsed)
 	if elapsedAcc < 0.05 then return end
 	elapsedAcc = 0
 	if not running then return end
+	if frame.panelMoving then syncOverlay() end -- the overlay follows a drag (out of combat)
 	local now = GetTime()
 	if pom and not pom.unconfirmed and now >= pom.expiresAt then onExpiry(now) end
 	render()
@@ -1198,8 +1795,14 @@ end
 local function currentTier()
 	if not known then return "none (Prayer of Mending not known)" end
 	if canReadAuras() then return "2 (aura scan: aura data readable now)" end
-	if diag.tier3 == "supported" then return "3 (combat UNIT_AURA payload, with the cast timer between jumps)" end
-	return "1 (cast timer: aura data restricted now)"
+	if pom and pom.basis == "live" and not pom.holderLost then
+		return "3 (display passthrough: holder seen live by the per-unit listener)"
+	end
+	local tier = "1 (cast timer: aura data restricted now)"
+	if overlay.host and not overlay.off and option("liveOverlay") then
+		tier = tier .. "; the client overlay draws your PoM over it whenever the game shows it"
+	end
+	return tier
 end
 
 ---------------------------------------------------------------------------
@@ -1209,13 +1812,15 @@ local function startTracking()
 	for _, event in ipairs({ "UNIT_SPELLCAST_SENT", "UNIT_SPELLCAST_SUCCEEDED" }) do
 		PathPack.SafeRegisterEvent(eventFrame, event, "player")
 	end
-	PathPack.SafeRegisterEvent(eventFrame, "UNIT_AURA")
+	rebuildListeners() -- UNIT_AURA: one listener per group unit (0.7.2)
 end
 
 local function stopTracking()
-	for _, event in ipairs({ "UNIT_SPELLCAST_SENT", "UNIT_SPELLCAST_SUCCEEDED", "UNIT_AURA" }) do
+	for _, event in ipairs({ "UNIT_SPELLCAST_SENT", "UNIT_SPELLCAST_SUCCEEDED" }) do
 		pcall(eventFrame.UnregisterEvent, eventFrame, event)
 	end
+	stopListeners()
+	hideOverlay()
 end
 
 local function recheckKnown(why)
@@ -1266,28 +1871,7 @@ local BASE_EVENTS = {
 
 eventFrame:SetScript("OnEvent", protect(function(_, event, ...)
 	if not running then return end
-	if event == "UNIT_AURA" then
-		if not known then return end
-		if payloadOff and not canReadAuras() then return end -- tier 3 off: nothing to do in combat
-		local unit, updateInfo = ...
-		if not isGroupUnit(unit) then return end
-		if canReadAuras() then
-			-- Out of combat: rescan while a PoM is out; with none, only when the payload shows one.
-			if pom then
-				scheduleScan("UNIT_AURA")
-			else
-				local added = plainList(rawField(updateInfo, "addedAuras"))
-				for _, aura in ipairs(added or {}) do
-					if not isSecretTable(aura) and isPoMAura(plainField(aura, "spellId"), (plainField(aura, "name"))) then
-						scheduleScan("UNIT_AURA (PoM added)")
-						break
-					end
-				end
-			end
-		elseif not payloadOff then
-			processPayload(unit, updateInfo)
-		end
-	elseif event == "UNIT_SPELLCAST_SENT" then
+	if event == "UNIT_SPELLCAST_SENT" then
 		local unit, target, castGUID, spellID = ...
 		if IsSecret(unit) or unit ~= "player" then return end
 		-- A secret target name is stored only for FontString:SetText: never compared, looked up,
@@ -1329,6 +1913,12 @@ eventFrame:SetScript("OnEvent", protect(function(_, event, ...)
 	elseif event == "PLAYER_REGEN_ENABLED" then
 		combatFlag = false
 		readErrorAt = nil
+		evaluateLive()
+		if live.rebuildPending then
+			rebuildListeners()
+		elseif overlay.pending then
+			rebuildOverlay()
+		end
 		if known then scanAfter(RESYNC_DELAYS, "combat ended") end
 		render()
 	elseif event == "ENCOUNTER_START" then
@@ -1341,6 +1931,7 @@ eventFrame:SetScript("OnEvent", protect(function(_, event, ...)
 			pom.holderUnit = unitByName(pom.holderPlain)
 			pom.holderClass = unitClass(pom.holderUnit) or pom.holderClass
 		end
+		if known then rebuildListeners() end -- queued until combat ends when in combat
 		if known and canReadAuras() then scheduleScan("GROUP_ROSTER_UPDATE") end
 		render()
 	elseif event == "PLAYER_LOGOUT" then
@@ -1348,8 +1939,17 @@ eventFrame:SetScript("OnEvent", protect(function(_, event, ...)
 	end
 end))
 
-Theme:OnChanged(function() applyTheme() end)
-if Panel.OnChanged then Panel:OnChanged(function() if running then render() end end) end
+Theme:OnChanged(function()
+	applyTheme()
+	if overlay.host then rebuildOverlay() end -- restyles the overlay buttons (out of combat)
+end)
+if Panel.OnChanged then
+	Panel:OnChanged(function()
+		if not running then return end
+		syncOverlay() -- e.g. Reset position
+		render()
+	end)
+end
 
 ---------------------------------------------------------------------------
 -- Status
@@ -1362,24 +1962,85 @@ local function pomLine()
 	local charges = pom.charges and ("%d/%d"):format(pom.charges, pom.maxCharges or MAX_CHARGES)
 		or (hasValue(pom.chargesRaw) and "secret (shown via SetText)") or "unknown"
 	if state == "unconfirmed" then return ("PoM: last on %s, |cffaaaaaaunconfirmed|r (clock ran out in combat)"):format(holder) end
+	local word = "|cffffd100estimated|r"
+	if state == "confirmed" then
+		word = pom.basis == "live" and "|cff40ff40confirmed (live)|r" or "|cff40ff40confirmed|r"
+	end
 	return ("PoM: on %s, %s%.0fs left, charges %s, %s (basis %s)"):format(holder, state == "estimated" and "~" or "",
-		max(0, pom.expiresAt - GetTime()), charges,
-		state == "confirmed" and "|cff40ff40confirmed|r" or "|cffffd100estimated|r", tostring(pom.basis))
+		max(0, pom.expiresAt - GetTime()), charges, word, tostring(pom.basis))
+end
+
+-- "player party1-4", "raid1-25"
+local function unitsText(units)
+	if #units == 0 then return "none" end
+	local first, last = units[1], units[#units]
+	if #units == 1 then return first end
+	if first == "player" then
+		return #units == 2 and "player party1" or ("player party1-" .. (#units - 1))
+	end
+	return first .. "-" .. (last:match("%d+$") or "?")
+end
+
+local function callText(api)
+	local c = diag.live.calls[api]
+	local parts = {}
+	if c.ok > 0 then parts[#parts + 1] = "|cff40ff40" .. c.ok .. " ok|r" end
+	if c.err > 0 then parts[#parts + 1] = "|cffff4040errored|r (" .. tostring(c.lastErr) .. ")" end
+	if c.secret > 0 then parts[#parts + 1] = c.secret .. " secret answers" end
+	if c.off and c.err == 0 then parts[#parts + 1] = "|cffff4040" .. tostring(c.lastErr) .. "|r" end
+	if #parts == 0 then return "not tried yet" end
+	return table.concat(parts, ", ")
+end
+
+local function liveStatus(add)
+	local L = diag.live
+	if live.off then
+		add("Tier 3 listener (per-unit UNIT_AURA): |cffff4040off for this session|r: %s. Combat UNIT_AURA events return at once (tier 1 in combat).", live.offWhy or LIVE_OFF_WHY)
+	else
+		add("Tier 3 listener (per-unit UNIT_AURA): listening on %s%s", unitsText(live.units),
+			live.rebuildPending and " (roster changed in combat: rebuild queued until it ends)" or "")
+	end
+	local names = {}
+	for unit in pairs(L.perUnit) do names[#names + 1] = unit end
+	table.sort(names)
+	if #names == 0 then
+		add("Combat payloads per unit (readable/secret): none seen yet")
+	else
+		local parts, readable, secret, none = {}, 0, 0, 0
+		for _, unit in ipairs(names) do
+			local u = L.perUnit[unit]
+			readable, secret, none = readable + u.readable, secret + u.secret, none + u.none
+			parts[#parts + 1] = ("%s %d/%d"):format(unit, u.readable, u.secret)
+		end
+		add("Combat payloads per unit (readable/secret): %s; total |cff%s%d readable|r, %d secret%s, %d combat%s evaluated",
+			#parts <= 10 and table.concat(parts, ", ") or (#parts .. " units"), readable > 0 and "40ff40" or "ff4040", readable,
+			secret, none > 0 and (", " .. none .. " without a payload") or "", L.combats, L.combats == 1 and "" or "s")
+	end
+	for _, api in ipairs(LIVE_APIS) do add("  C_UnitAuras.%s: %s", api, callText(api)) end
+	add("Live: %d finds, |cff%s%d jumps followed|r, %d readable removals; ownership: %d not yours, %d unknown; spell IDs: payload %d plain / %d secret, aura reads %d plain / %d secret%s",
+		L.found, L.jumps > 0 and "40ff40" or "ffffff", L.jumps, L.removals, L.notMine, L.ownerUnknown,
+		L.addedPlainID, L.addedSecretID, L.slotAurasPlain, L.slotAurasSecret,
+		L.lastFoundUnit and (("; last on %s %.0fs ago"):format(L.lastFoundUnit, GetTime() - (L.lastFoundAt or 0))) or "")
+	if L.cooldownErr then add("  Cooldown:SetCooldownFromDurationObject: |cffff4040%s|r", L.cooldownErr) end
+	local o = diag.overlay
+	add("Tier 3 overlay (client-drawn AuraContainer): %s%s", o.state, o.err and (" (|cffff4040" .. o.err .. "|r)") or "")
+	if o.containers > 0 then
+		local wired, missing = {}, {}
+		for method in pairs(o.wired) do wired[#wired + 1] = method end
+		for method, why in pairs(o.missing) do missing[#missing + 1] = method .. " (" .. tostring(why) .. ")" end
+		table.sort(wired)
+		table.sort(missing)
+		add("  %d containers; %d slot buttons created by the client; wired: %s%s", o.containers, o.buttons,
+			#wired > 0 and table.concat(wired, ", ") or "nothing yet (no button created yet)",
+			#missing > 0 and ("; |cffff4040missing|r: " .. table.concat(missing, ", ")) or "")
+	end
 end
 
 local function getStatus()
 	local lines = { pomLine() }
 	local function add(fmt, ...) lines[#lines + 1] = fmt:format(...) end
 	add("Tracking tier now: %s", currentTier())
-	if payloadOff then
-		add("Tier 3 (combat UNIT_AURA payload): |cffff4040%s|r", PAYLOAD_SECRET_WHY)
-	else
-		add("Tier 3 (combat UNIT_AURA payload) support: %s — %s", diag.tier3 == "supported" and "|cff40ff40detected|r"
-			or diag.tier3 == "unsupported" and "|cffff4040not supported|r" or "not determined yet", diag.tier3Why)
-	end
-	add("Combat payloads: %d events (%d secret updateInfo, %d secret addedAuras lists); added auras %d readable / %d secret identity / %d PoM with secret source; PoM jumps seen %d, removals seen %d; removal lists %d readable / %d secret",
-		diag.payloadEvents, diag.payloadSecretInfo, diag.payloadSecretList, diag.addedReadable, diag.addedSecretIdentity,
-		diag.addedSecretSource, diag.pomJumpsSeen, diag.pomRemovalsSeen, diag.removedReadable, diag.removedSecret)
+	liveStatus(add)
 	local allowed, reason = canReadAuras()
 	add("Aura data now: %s", allowed and "readable" or ("|cffffd100restricted|r (" .. tostring(reason) .. ")"))
 	add("Spell: \"%s\" (name from %s); known: %s", pomName, diag.nameFrom, known and ("yes, " .. tostring(diag.knownVia)) or "|cffff4040no|r")
@@ -1388,8 +2049,9 @@ local function getStatus()
 	add("Casts seen: %d (%d with a secret spell ID, %d secret target names)", diag.casts, diag.castSecret, diag.sentSecretTarget)
 	add("Aura scans: %d (%d blocked), last %s; aura API errors: %d%s", diag.scans, diag.blockedScans, diag.lastScanResult,
 		diag.auraErrors, diag.lastAuraError and (" (" .. diag.lastAuraError .. ")") or "")
-	add("Options: always show %s, charges %s, scale %d%%, frame %s", option("alwaysShow") and "on" or "off",
-		option("showCharges") and "on" or "off", getScale(), Panel:IsLocked(PANEL_KEY) and "locked" or "unlocked")
+	add("Options: always show %s, charges %s, live overlay %s, scale %d%%, frame %s", option("alwaysShow") and "on" or "off",
+		option("showCharges") and "on" or "off", option("liveOverlay") and "on" or "off", getScale(),
+		Panel:IsLocked(PANEL_KEY) and "locked" or "unlocked")
 	return lines
 end
 
@@ -1423,6 +2085,8 @@ local function onDisable()
 	known = false
 	pom = nil
 	eventFrame:UnregisterAllEvents()
+	stopListeners()
+	hideOverlay()
 	if frame then
 		if GameTooltip:IsOwned(frame) then GameTooltip:Hide() end
 		frame:Hide()
@@ -1457,6 +2121,7 @@ local function buildSettings(page, kit)
 	row.slider = kit.createSlider(row, 120, SCALE_MIN, SCALE_MAX, SCALE_STEP, function(value)
 		setRaw("scale", value)
 		applyScale()
+		syncOverlay()
 		row.value:SetText(("%d%%"):format(value))
 	end)
 	row.slider:SetPoint("RIGHT", row.value, "LEFT", -8, 0)
@@ -1499,7 +2164,12 @@ PathPack:RegisterFeature(MODULE_ID, {
 		{ key = "alwaysShow", label = "Always show frame", sub = "Show the frame even when no Prayer of Mending is out", default = false,
 			OnChange = function() render() end },
 		{ key = "showCharges", label = "Show charges", sub = "Jumps left (\"3/5\") when they're known", default = true,
-			OnChange = function() render() end },
+			OnChange = function()
+				render()
+				if overlay.host then rebuildOverlay() end
+			end },
+		{ key = "liveOverlay", label = "Client-drawn live overlay", sub = "In combat the game draws your PoM's holder, time and charges over the frame", default = true,
+			OnChange = function() rebuildOverlay() end },
 		{ key = "locked", label = "Lock frame", sub = "Unlock to drag the frame; it shows while unlocked", default = true,
 			get = function() return Panel:IsLocked(PANEL_KEY) or (not option("lockDefaulted")) end,
 			set = function(value)
@@ -1509,7 +2179,7 @@ PathPack:RegisterFeature(MODULE_ID, {
 			OnChange = function() render() end },
 	},
 	pageExtra = buildSettings,
-	info = "Aura data on other players can't be read by addons in combat on this client. In combat the tracker counts down on its own 30-second clock from your cast (shown dimmer, with \"~\"), follows jumps when the game's aura events allow it, and re-reads the real aura when combat ends. Out of combat it shows the real holder, time and charges.",
+	info = "Out of combat the tracker reads the real holder, time and charges. In combat addons can't read other players' auras on this client, so it counts down on its own 30-second clock from your cast (dimmer, with \"~\") and tries to follow jumps live: when it can, it shows \"live\" with the time drawn by the game. With the live overlay on, the game itself draws your PoM (holder, time, charges, accent border) over the frame whenever it has it. After combat it re-reads the real aura.",
 	OnEnable = onEnable,
 	OnDisable = onDisable,
 	GetStatus = getStatus,
@@ -1528,4 +2198,6 @@ ns.PoMTracker = {
 	DisplayState = displayState,
 	CurrentTier = currentTier,
 	Diag = diag,
+	Live = live,
+	Overlay = overlay,
 }

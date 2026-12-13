@@ -15,6 +15,8 @@
 --     soulstone = { expiresWall, appliedWall, caster, casterClass, spellId, savedWall } | nil,
 --                                                  -- the Soulstone on you, so a /reload keeps its
 --                                                  -- timer (0.6.0, Features/SoulstoneWatch.lua)
+--     whatsNew = { seen = { [addonName] = "x.y.z" } }, -- last version of each PathPack addon whose
+--                                                  -- What's New notes were seen (0.7.0, Features/WhatsNew.lua)
 --   }
 --
 -- PathPackDB (account-wide, 0.4.0):

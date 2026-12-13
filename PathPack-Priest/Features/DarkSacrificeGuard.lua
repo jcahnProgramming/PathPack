@@ -22,8 +22,13 @@
 -- of combat; updating their value in combat is fine.
 --
 -- Spell resolution (0.1.1): by hardcoded spell ID first (works on every client language), then by
--- English name. Whether the spell is "known" is diagnostic only: several client APIs answer
--- differently for racials, so a false "not known" must never switch the guard off.
+-- English name.
+--
+-- Availability (0.7.2): Dark Sacrifice is an Undead PRIEST racial on WoW Forever (other Undead
+-- classes don't get it), learned at level 20. The guard is listed under CLASS > Priest and runs
+-- only while the character knows the spell (isLearned below; PathPack 0.7.0's isAvailable). Several
+-- client APIs answer differently for racials, so "known" means any of them says yes, or the
+-- spellbook scan finds it. The core re-checks on SPELLS_CHANGED / level-up, so no /reload is needed.
 local _, ns = ...
 if not ns.ok then return end
 
@@ -350,6 +355,16 @@ local function rescanSpell()
 	wipe(nameMatch)
 	wipe(drainCache)
 	tryReport()
+end
+
+-- True when this character has learned Dark Sacrifice (any "known" API says yes, or the spellbook
+-- has it). Works while the feature is off: the core calls it to decide whether the guard runs.
+local function isLearned()
+	updateResolution()
+	if not resolvedID then return false end
+	if checkKnown(resolvedID) then return true end
+	local ok, found = pcall(scanSpellbook)
+	return ok and type(found) == "table" and next(found) ~= nil
 end
 
 -- Returns known, source, tried for the resolved spell.
@@ -748,6 +763,8 @@ local function GetStatus()
 	local function add(fmt, ...) lines[#lines + 1] = fmt:format(...) end
 
 	-- Fresh lookups so this works (and is accurate) even while the feature is off.
+	add("Learned: %s", isLearned() and "|cff40ff40yes|r (the guard can run)"
+		or "|cffff4040no|r (Undead priest racial, learned at level 20; the guard turns on once you learn it)")
 	updateResolution()
 
 	if resolvedID then
@@ -896,12 +913,12 @@ PathPack:RegisterFeature(MODULE_ID, {
 	id = FEATURE_ID,
 	name = "Dark Sacrifice Guard",
 	description = "Grays out Dark Sacrifice when casting it would kill you. Visual only; it can't block the cast.",
-	-- Settings tree (PathPack 0.4.0+; older cores ignore these): an Undead racial, listed under
-	-- Race > Undead. Still registered in the Priest module, so it stays class-gated to PRIEST and
-	-- keeps its saved state (Priest / darkSacrificeGuard).
-	category = "race",
-	group = "Undead",
-	races = { "Scourge", "Undead" }, -- UnitRace file token ("Scourge" on retail-era clients)
+	-- Settings tree: CLASS > Priest (the module's default), right after PoM Tracker (.toc order).
+	-- Gated on the spell, not on race (PathPack 0.7.0+; older cores ignore these). The saved state
+	-- stays Priest / darkSacrificeGuard, so the 0.7.1 setting carries over.
+	isAvailable = isLearned,
+	unavailableNote = "Undead racial: shown once learned",
+	statusTag = "Undead racial",
 	defaultEnabled = true,
 	OnEnable = OnEnable,
 	OnDisable = OnDisable,

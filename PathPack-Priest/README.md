@@ -5,9 +5,9 @@ Small quality-of-life fixes for priests on WoW Forever. Part of the PathPack fam
 **Requires [PathPack](../PathPack/README.md).** Install both. Open the settings with `/pathpack` (or `/pp`).
 Each feature can be switched on or off there, and the change takes effect immediately.
 
-In the settings window, the Priest buffs are under **Class → Priest** and Dark Sacrifice Guard is under
-**Race → Undead** (it's an Undead racial). Everything in this pack only works on priest characters. On
-other classes the Priest group is greyed out as "Not available on this character" and nothing runs.
+In the settings window, everything in this pack is under **Class → Priest**: PoM Tracker, Dark Sacrifice
+Guard, then the Priest buffs. Everything in this pack only works on priest characters. On other classes
+the Priest group is greyed out as "Not available on this character" and nothing runs.
 
 ## Features
 
@@ -25,12 +25,19 @@ How it knows:
 - **The real buff, whenever the game lets addons read it** (out of combat and outside boss encounters):
   your group is scanned for your PoM. The real holder, time left and charges replace the estimate. A PoM you
   put on the tank before the pull, and its jumps, are shown exactly.
-- **In combat**, addons can't read other players' buffs on WoW Forever. The tracker keeps counting on its
-  own clock and shows it dimmer with a `~` before the seconds. (The game's aura events are secret in
-  combat on Forever too, so jumps can't be followed until combat ends.) When the 30 seconds run out in combat without confirmation, it shows
-  "PoM: last on <name> — unconfirmed" in gray until your next cast or the rescan after combat.
+- **In combat**, most aura data is secret to addons on WoW Forever. PathPack - Priest tries two things:
+  - **Live tracking**: each group member's aura events are watched separately, and whatever the game leaves
+    readable is used to follow the PoM as it jumps. When that works, the tracker says "confirmed (live)", and
+    the time and charges are drawn by the game itself.
+  - **Client-drawn overlay** (option "Client-drawn live overlay", on): a small row next to the tracker, drawn
+    by the game, that shows your PoM on whoever has it, with time and charges, even when addons can't read it.
 
-Options: Always show frame (off), Show charges (on), Lock frame (on), Scale (50–200%), Reset position.
+  If the game blocks both, the tracker keeps counting on its own clock and shows it dimmer with a `~` before
+  the seconds. When the 30 seconds run out in combat without confirmation, it shows "PoM: last on <name> —
+  unconfirmed" in gray until your next cast or the rescan after combat.
+
+Options: Always show frame (off), Show charges (on), Client-drawn live overlay (on), Lock frame (on),
+Scale (50–200%), Reset position.
 Unlock the frame to drag it. It stays visible while unlocked. `/pathpack status` shows which tracking tier is
 active right now and whether in-combat jump tracking works on your client.
 
@@ -54,10 +61,12 @@ Each buff also has its own switch under **Class → Priest** (Fortitude, Divine 
 Protection, Inner Fire, Fear Ward; all on by default). A switched-off buff disappears from the menu
 and the timer grid.
 
-### Dark Sacrifice Guard (on by default; settings: Race → Undead)
+### Dark Sacrifice Guard (on by default; settings: Class → Priest)
 
 Dark Sacrifice is the Undead priest racial: instant cast, it drains your health over 15 seconds and
-restores mana. Casting it at low health can kill you.
+restores mana. Casting it at low health can kill you. Other Undead classes don't get it, so the guard runs
+only once your character has learned the spell (level 20). Until then it's greyed in the Priest list with
+"Undead racial: shown once learned", and it turns on by itself when you learn it, without a `/reload`.
 
 While your current health is at or below the spell's total drain, every default Blizzard action button
 holding Dark Sacrifice (directly or through a macro) is grayed out. It returns to normal as soon as you

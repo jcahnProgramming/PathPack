@@ -29,9 +29,9 @@ SavedVariables into a named profile. Applying a profile comes in 0.3.0.
 ## Characters and rulesets
 
 WoW Forever has rulesets (PvE, PvP, RP, RP-PvP, Hardcore) instead of realms, and characters have
-surnames. Profiles show their source as "Path Vexley · PvE ruleset". Per-character settings are
-stored under the key AceDB-3.0 MINOR 40 builds (`"Path Vexley"`). AceDB databases created by an
-older embedded AceDB keep an older key (`"Path - "`, the same for every character named Path). So
+surnames. Profiles show their source as "Name Surname · PvE ruleset". Per-character settings are
+stored under the key AceDB-3.0 MINOR 40 builds (`"Name Surname"`). AceDB databases created by an
+older embedded AceDB keep an older key (`"Name - "`, the same for every character with that first name). So
 each captured AceDB database's own keys are recorded with the profile, and those databases are
 marked SHARED. `/ppui debug` lists every AceDB database with its key.
 
@@ -78,7 +78,7 @@ tiny loader addon with no dependencies that sorts first (`!PathPackUI-Loader`).
 
 ## Local testing
 
-This addon lives in the PathPack monorepo (`D:\Dev\PathPack\PathPack-UI`). The repo's
+This addon lives in the PathPack monorepo (`PathPack-UI/` in the repo). The repo's
 `scripts\link-addons.ps1` junctions it into the WoW Forever AddOns folder together with the other
 addons; see [Local testing](../README.md#local-testing) in the repo README. Release zips are built
 from this folder's `.pkgmeta`; see [Packaging](../README.md#packaging).

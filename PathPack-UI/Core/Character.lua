@@ -6,12 +6,12 @@
 --
 -- Storage key (0.2.2): per-character captures are stored under the key AceDB-3.0 MINOR 40 (the
 -- newest copy installed) builds, made with the same calls:
---   RegionalUniqueNamesEnabled() -> name .. " " .. surname         ("Path Vexley")
+--   RegionalUniqueNamesEnabled() -> name .. " " .. surname         ("Name Surname")
 --   otherwise                    -> name .. " - " .. GetRealmName()
 -- It is never read from a live database. AceDB databases don't all share one key: a newer AceDB
 -- that loads later swaps in its methods but keeps each existing database's keys, so databases
--- created by an older embedded copy (AtlasLoot's MINOR 28 loads first) keep "Path - ", the same
--- for every character named Path. Each captured database's own keys are recorded per database
+-- created by an older embedded copy (AtlasLoot's MINOR 28 loads first) keep "Name - ", the same
+-- for every character with that first name. Each captured database's own keys are recorded per database
 -- (Character.DescribeAceDB); ones that can't tell same-named characters apart are "shared".
 --
 -- Ruleset: built from C_GameRules like AceDB's realm key on Forever ("Hardcore", "RP-PvP", "RP",
@@ -48,7 +48,7 @@ function Character.HasSurnames()
 	return ok and enabled and true or false
 end
 
--- "Path Vexley" on Forever, "Path" elsewhere.
+-- "Name Surname" on Forever, "Name" elsewhere.
 function Character.FullName()
 	local name, surname = Character.Names()
 	return surname and (name .. " " .. surname) or name
@@ -79,7 +79,7 @@ function Character.Ruleset()
 	return "PvE"
 end
 
--- Character.Display(fullName, ruleset) -> "Path Vexley · PvE ruleset", or just the name.
+-- Character.Display(fullName, ruleset) -> "Name Surname · PvE ruleset", or just the name.
 function Character.Display(fullName, ruleset)
 	fullName = fullName or "unknown character"
 	return ruleset and (fullName .. " · " .. ruleset .. " ruleset") or fullName
@@ -112,16 +112,16 @@ end
 -- Character.Key() -> PathPack - UI's storage key for per-character captures, "built".
 -- Always built (never read from a live AceDB database): databases created by an older embedded
 -- AceDB keep that version's key format for the whole session, and on Forever that older format
--- ("Path - ") is the same for every character with the same first name. Each captured AceDB
+-- ("Name - ") is the same for every character with the same first name. Each captured AceDB
 -- database's own keys are recorded separately (Character.DescribeAceDB).
 function Character.Key()
 	return builtKey(), "built"
 end
 
 -- Keys earlier versions stored per-character captures under, for migration:
---   0.2.0: UnitName .. "-" .. (GetRealmName() or "Unknown")  -> "Path-Unknown"
+--   0.2.0: UnitName .. "-" .. (GetRealmName() or "Unknown")  -> "Name-Unknown"
 --   0.2.1: a live AceDB database's key, which could be the old format
---          UnitName .. " - " .. GetRealmName()               -> "Path - "
+--          UnitName .. " - " .. GetRealmName()               -> "Name - "
 function Character.LegacyKeys()
 	local ok, name = call(UnitName, "player")
 	name = ok and nonEmpty(name) or "Unknown"
@@ -172,7 +172,7 @@ function Character.AceDBDatabases()
 end
 
 -- True when a database's char key is shared by same-first-name characters: the client has surnames
--- and the key doesn't contain this character's surname (e.g. "Path - " from an older AceDB).
+-- and the key doesn't contain this character's surname (e.g. "Name - " from an older AceDB).
 function Character.IsSharedKey(charKey)
 	if type(charKey) ~= "string" then return false end
 	local _, surname = Character.Names()

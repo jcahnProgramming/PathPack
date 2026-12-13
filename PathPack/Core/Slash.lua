@@ -5,6 +5,9 @@
 --   /pathpack reload     ReloadUI()
 --   /pathpack debug [source]  open the debug log (optionally filtered: /pathpack debug PathPack - UI);
 --                        /pathpack log is the same
+--   /pathpack changelog  open What's New: the latest notes for every PathPack addon on this character
+--                        (/pathpack whatsnew is the same; 0.7.0)
+--   /pathpack about      open the settings window on the About page (0.7.0)
 --   /pathpack help       list commands
 --   /pp                  same as /pathpack (only if no other addon claims /pp)
 --   /rl                  ReloadUI() (only if no other addon claims /rl)
@@ -32,9 +35,13 @@ local function printStatus()
 			local feature = module.features[featureId]
 			local enabled = PathPack:IsFeatureEnabled(moduleId, featureId)
 			local text = enabled and "|cff40ff40enabled|r" or "|cffff4040disabled|r"
-			if enabled and not feature.active then text = text .. " (not running)" end
+			if enabled and not feature.active then
+				local usable = not available or ns:FeatureUsable(feature)
+				text = text .. (usable and " (not running)" or (" (not running: " .. (feature.unavailableNote or "not usable on this character") .. ")"))
+			end
 			local where = feature.parent and ("switch on " .. tostring(module.features[feature.parent] and module.features[feature.parent].name or feature.parent))
 				or (tostring(feature.category) .. (feature.group and (" / " .. feature.group) or ""))
+			if feature.statusTag then where = where .. ", " .. feature.statusTag end
 			if feature.storage == "account" then where = where .. ", account-wide" end
 			ns.Output(("    %s |cff888888[%s]|r: %s"):format(feature.name, where, text))
 			if feature.GetStatus then
@@ -69,6 +76,14 @@ local function handleSlash(msg)
 	elseif cmd == "debug" or cmd == "log" then
 		-- Optional source filter, matched case-insensitively against logged sources.
 		ns.DebugLog.Open(rest ~= "" and rest or nil)
+	elseif cmd == "changelog" or cmd == "whatsnew" or cmd == "news" then
+		if ns.WhatsNew then
+			ns.WhatsNew.Open()
+		else
+			PathPack:Print("What's New isn't loaded.")
+		end
+	elseif cmd == "about" then
+		PathPack:OpenSettings("about")
 	elseif cmd == "status" then
 		printStatus()
 	elseif cmd == "buffs" or cmd == "buff" then
@@ -84,6 +99,8 @@ local function handleSlash(msg)
 		ns.Output("  /pathpack buffs" .. (ns.shortSlashActive and " (or /pp buffs)" or "") .. " - open the group buff menu")
 		ns.Output("  /pathpack reload" .. (ns.reloadSlashActive and " (or /rl)" or "") .. " - reload the UI")
 		ns.Output("  /pathpack debug" .. (ns.shortSlashActive and " (or /pp debug)" or "") .. " - open the debug log (copyable); /pathpack debug <source> filters it")
+		ns.Output("  /pathpack changelog" .. (ns.shortSlashActive and " (or /pp changelog)" or "") .. " - What's New: the latest changes to your PathPack addons")
+		ns.Output("  /pathpack about" .. (ns.shortSlashActive and " (or /pp about)" or "") .. " - About PathPack: installed addons, links, license and credits")
 		if not ns.shortSlashActive then ns.Output("  |cff888888/pp is used by another addon, so PathPack doesn't register it.|r") end
 		if not ns.reloadSlashActive then ns.Output("  |cff888888/rl is used by another addon, so PathPack doesn't register it.|r") end
 	end

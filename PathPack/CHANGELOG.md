@@ -3,6 +3,32 @@
 All notable changes to PathPack (core) are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.7.0]
+
+### Added
+- **What's New** window: after an update, PathPack shows once what changed in every PathPack addon you use.
+  - Shown about 4 seconds after login, once loading has settled. In combat or during an encounter it waits until both are over.
+  - Grouped by addon (PathPack first), newest version first, scrollable. Themed with the settings widget kit and Expressway, movable by its header, and Escape closes it. **Got it** closes it; **All versions** / **Latest only** switches between what's new and the full history.
+  - Which notes you see: PathPack always; a class pack only on that class (PathPack - Priest only on priests); PathPack - UI and PathPack - Gear whenever they're loaded.
+  - Tracked per character: every entry after the last version you saw, up to the installed one. An addon you've never seen notes for (a new install, or the first time with What's New) shows only its latest entry. Closing the window marks everything shown as seen, so `/reload` doesn't show it again.
+  - `/pp changelog` (also `/pathpack changelog`, `whatsnew`, `news`) reopens it at any time. The footer says so.
+  - Settings → General → What's New: **Show What's New after updates** (on by default; account-wide) and **Open What's New**. Turned off, new versions are marked seen without showing.
+  - `/pathpack status` (What's New): whether the popup is on, shown or pending (and why, e.g. waiting for combat to end), and per addon the installed and last-seen versions, whether its notes are relevant here and why, and how many entries are new.
+- Changelog data: each addon's `CHANGELOG.md` is the single source of truth. `scripts/build-changelogs.ps1` (or `scripts/build-changelogs.sh`) turns it into a generated `Changelog.lua`, listed in the addon's .toc.
+- `PathPack:RegisterChangelog(addonName, entries [, opts])` (additive; `API_VERSION` stays 2): a PathPack addon registers its generated changelog data. `opts.title` is the heading; `opts.moduleId` limits the notes to characters where that module is available. Documented in `Features/WhatsNew.lua`.
+- Feature registration gains `enabledLabel` and `enabledSub`, to give a feature's Enabled switch a clearer label.
+- **About** page, the last entry in the settings sidebar (ABOUT › About), also `/pp about` (or `/pathpack about`; listed in `/pp help`):
+  - PathPack and a one-line description, and "Built by Path · MeowNetStudios".
+  - Installed PathPack addons with their versions (only loaded ones). An addon whose notes don't apply here (PathPack - Priest on other classes) is marked "(not used on this character)", using the What's New rules.
+  - Links in read-only boxes: source code, bug reports and Buy Me a Coffee. WoW can't open links, so clicking a box selects the whole link for Ctrl+C, and typing can't change it.
+  - License (GPL-3.0) and credits for the embedded libraries, with their authors and licenses (also recorded in `Libs/LICENSES.md`).
+  - An **Open What's New** button.
+- Feature registration gains `isAvailable`, `unavailableNote` and `statusTag` (additive; `API_VERSION` stays 2). A feature with `isAvailable` runs only while it returns true. It's re-checked on `SPELLS_CHANGED`, level-up and the learned-spell events, so it turns on without a `/reload`. Until then its entry is greyed in the settings tree with the note under it, its page says why (its switches still work and are saved), and `/pathpack status` shows "not running: <note>". Used by PathPack - Priest's Dark Sacrifice Guard.
+
+### Changed
+- The settings sidebar's RACE section no longer appears when no race feature applies. Dark Sacrifice Guard moved to CLASS › Priest (PathPack - Priest 0.7.2), so today it's always hidden. Race features are still supported.
+- Docs and code comments use a made-up example character ("Name Surname · PvE ruleset") and repo-relative paths.
+
 ## [0.6.1]
 
 ### Fixed
@@ -27,7 +53,7 @@ Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pr
 - **Unified debug log**, in every build: one copyable log for PathPack and every PathPack addon. It replaces the dev-build-only dev log.
   - `/pathpack debug` (or `/pathpack log`, and the **Copy debug log** button in the settings footer, now in every build) opens it. `/pathpack debug <source>` opens it filtered.
   - The window uses the settings widget kit and Expressway. It's movable, resizable (size saved per character), scrollable, and Escape closes it. Its body is a read-only plain-text box, so Ctrl+A / Ctrl+C work. Buttons: **Select all**, **Clear** (only the selected source while filtered), and a **Source** menu (All / PathPack / PathPack - UI / any source that has logged).
-  - Every copy starts with a header: PathPack and PathPack addon versions, `API_VERSION`, PathPack data versions, `WOW_PROJECT_ID`, client build, date and time, and the character display name ("Path Vexley · PvE ruleset" on WoW Forever).
+  - Every copy starts with a header: PathPack and PathPack addon versions, `API_VERSION`, PathPack data versions, `WOW_PROJECT_ID`, client build, date and time, and the character display name ("Name Surname · PvE ruleset" on WoW Forever).
   - What it holds is what the dev log collected (every line PathPack prints, and every error caught by `SafeCall` with its stack) plus all debug and diagnosis lines.
   - It keeps the newest 2000 lines in memory only (never in SavedVariables). It's listed on the settings Windows page as "Debug log".
 - Public API (additive; `API_VERSION` stays 2):

@@ -46,6 +46,11 @@ ns.PathPack = core
 core:RegisterModule(ns.MODULE_ID, { name = "UI Profiles" })
 ns.ok = true
 
+-- What's New notes (Changelog.lua is generated from CHANGELOG.md; PathPack 0.7.0+).
+if type(core.RegisterChangelog) == "function" and type(ns.CHANGELOG) == "table" then
+	pcall(core.RegisterChangelog, core, ADDON_NAME, ns.CHANGELOG, { title = "PathPack - UI" })
+end
+
 ---------------------------------------------------------------------------
 -- Helpers shared by this addon's files
 ---------------------------------------------------------------------------

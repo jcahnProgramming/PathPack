@@ -19,7 +19,7 @@
 --     --         sv      = { [svName] = deep copy },       -- account-wide SavedVariables
 --     --         perChar = { [charKey] = { [svName] = deep copy } },  -- per-character SVs, only
 --     --                 -- for the capturing character. charKey is PathPack - UI's storage key,
---     --                 -- built like AceDB-3.0 MINOR 40's ("Path Vexley" on Forever; Core/Character.lua)
+--     --                 -- built like AceDB-3.0 MINOR 40's ("Name Surname" on Forever; Core/Character.lua)
 --     --         aceKeys = { [svName] = { char, realm, profile, profileKeyFound, profileKeyValue,
 --     --                                  sharedCharKey } },  -- each AceDB database's own keys at
 --     --                 -- capture (0.2.2); 0.3.0 applies per database with that database's key
@@ -137,8 +137,8 @@ local MIGRATIONS = {
 	end,
 
 	-- 3 (0.2.1): character keys and last captured sizes.
-	--  - Per-character captures move from 0.2.0's "Name-Realm" key ("Path-Unknown" on Forever) to
-	--    AceDB's key ("Path Vexley") for the character you're on; other characters' profiles are
+	--  - Per-character captures move from 0.2.0's "Name-Realm" key ("Name-Unknown" on Forever) to
+	--    AceDB's key ("Name Surname") for the character you're on; other characters' profiles are
 	--    moved when those characters log in (Profiles.MigrateLegacyCharKeys, Core/Profiles.lua).
 	--  - source.realm "Unknown" (0.2.0's placeholder on clients without realms) is removed.
 	--  - snapshot.lastBytes is filled from each addon's most recent capture.
@@ -161,8 +161,8 @@ local MIGRATIONS = {
 		if ns.Profiles and ns.Profiles.MigrateLegacyCharKeys then ns.Profiles.MigrateLegacyCharKeys(db) end
 	end,
 
-	-- 4 (0.2.2): 0.2.1 could store per-character captures under an old-format AceDB key ("Path - ",
-	-- the same for every character named Path). They move to the storage key ("Path Vexley") for the
+	-- 4 (0.2.2): 0.2.1 could store per-character captures under an old-format AceDB key ("Name - ",
+	-- the same for every character with that first name). They move to the storage key ("Name Surname") for the
 	-- character you're on; other characters' profiles move when they log in
 	-- (Profiles.MigrateLegacyCharKeys). Profiles saved before 0.2.2 have no aceKeys; Re-capture adds them.
 	[4] = function(db)

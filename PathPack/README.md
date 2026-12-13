@@ -22,9 +22,10 @@ fully opaque, so even at 0% the window stays readable and usable. The list only 
 | Section | Pages |
 | --- | --- |
 | **General** | Time To Level, Group Buffs, Soulstone Watch, Minimap Button |
-| **Race** | one group per race, e.g. **Undead** → Dark Sacrifice Guard. Hidden when no race feature applies to you. |
-| **Class** | one group per class pack, e.g. **Priest** → Fortitude, Divine Spirit, Shadow Protection, Inner Fire, Fear Ward. Packs for other classes appear greyed out as "Not available on this character". |
+| **Race** | one group per race, for race features. Hidden when no race feature applies to you (none do today). |
+| **Class** | one group per class pack, e.g. **Priest** → PoM Tracker, Dark Sacrifice Guard, Fortitude, Divine Spirit, Shadow Protection, Inner Fire, Fear Ward. Packs for other classes appear greyed out as "Not available on this character". A feature that needs something you don't have yet (Dark Sacrifice Guard before you learn the spell) is greyed with a short note. |
 | **Interface** | Appearance (theme presets), Windows (every PathPack window), and pages added by other PathPack addons, e.g. **UI Profiles** from PathPack - UI |
+| **About** | PathPack and its installed addons with versions, links (source, bug reports, support), license and credits. Also `/pp about`. |
 
 Each feature page has the feature's description, an **Enabled** switch and the feature's own
 options. Changes apply immediately. They're saved per character, except the theme and the minimap
@@ -261,7 +262,7 @@ For every class, healers especially: know when a Soulstone is on you and when it
 
   | Alert | Text |
   | --- | --- |
-  | Applied | "Soulstone on you — from Vexley", or "Soulstone refreshed by Vexley" on a reapply |
+  | Applied | "Soulstone on you — from <Warlock>", or "Soulstone refreshed by <Warlock>" on a reapply |
   | Warning | "Soulstone: 1:00 left", at the warning time |
   | Expired | "Soulstone expired" |
   | Used / gone | "Soulstone used — you were resurrected", or "Soulstone gone" with the reason (removed early, you released your spirit, you took another resurrection) |
@@ -375,7 +376,7 @@ most one line per session: "PathPack: debug log updated — /pathpack debug".
   press Ctrl+C), and **Clear** empties the log (only the selected source while filtered). The
   **Source** menu filters to All, PathPack, PathPack - UI or any other source that has logged.
 - Every copy starts with a header: PathPack and PathPack addon versions, `API_VERSION`, PathPack data
-  versions, `WOW_PROJECT_ID`, client build, date and time, and the character ("Path Vexley · PvE
+  versions, `WOW_PROJECT_ID`, client build, date and time, and the character ("Name Surname · PvE
   ruleset" on WoW Forever). PathPack addons add their own lines, e.g. schema versions.
 - What it holds: `PathPack:Debug` and diagnosis lines, every line PathPack prints to chat, and every
   error PathPack catches (with its stack; the error still reaches BugSack / the error popup).
@@ -463,6 +464,9 @@ ns.PathPack:RegisterFeature("Mage", {
     -- parent = "otherFeatureId", optionLabel = "...", optionSub = "...":
     --   shown as a switch on the parent's page; runs only while the parent is enabled
     -- storage = "account": the enabled state is saved account-wide (PathPackDB)
+    -- isAvailable = function() return IsPlayerSpell(12345) end (0.7.0): runs only while this returns
+    --   true; re-checked on SPELLS_CHANGED and level-up. unavailableNote = "..." is shown in the tree
+    --   and on the page meanwhile; statusTag = "..." is added to its /pathpack status tag.
     ...
 })
 ```

@@ -3,6 +3,23 @@
 All notable changes to PathPack - Priest are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.7.2]
+
+### Added
+- **Prayer of Mending: live tracking in combat (tier 3).** Two experiments, both guarded so a client that blocks them falls back to the 0.7.1 behavior with no errors:
+  - **Per-unit listener.** Each group member gets its own hidden frame with `RegisterUnitEvent("UNIT_AURA", unit)`, rebuilt on roster changes (out of combat; a change in combat is queued until it ends). In combat, any payload field that is readable is used: the added and updated aura instance IDs, or else the unit's aura slots. A Prayer of Mending buff counts only when its spell ID is plain and `C_UnitAuras.IsAuraFilteredOutByInstanceID(unit, id, "HELPFUL|PLAYER")` plainly says it's yours (never from `sourceUnit`). When found, the holder, a jump, the time left (drawn by the client from `C_UnitAuras.GetAuraDuration`) and the charges (`GetAuraApplicationDisplayCount`) update live, and the state reads **confirmed (live)**. A readable removal of the tracked aura clears the holder. Every call is wrapped; a call that errors is turned off for the session. If the first combat shows every payload secret, the listener stops reading payloads in combat (as in 0.7.1).
+  - **Client-drawn overlay.** A small row next to the tracker, built from the client's `AuraContainer` frames (the method ElvUI uses on WoW Forever for raid-frame HoTs). It shows your Prayer of Mending on any group member, with icon, holder name, time and charges drawn by the client, even when the aura data is secret to addons. It's laid out only out of combat. Settings: **Client-drawn live overlay** (on by default). On a client without `AuraContainer` it stays off and the status says why.
+  - The cast timer (tier 1) is still the fallback, and the out-of-combat aura read (tier 2) is unchanged.
+- `/pathpack status` (Prayer of Mending): the active tier; which units the listener is on (or why it's off for the session); readable vs secret combat payloads per unit; per `C_UnitAuras` call, how many calls succeeded, errored or returned secrets; live finds, jumps followed and removals; and the overlay's state and wiring.
+- What's New notes for PathPack - Priest (shown only on priests; needs PathPack 0.7.0).
+
+### Changed
+- The tracker's main frame no longer registers `UNIT_AURA` for the whole group; the per-unit frames do.
+- **Dark Sacrifice Guard** moved from RACE › Undead to **CLASS › Priest**, right after PoM Tracker. On WoW Forever, Dark Sacrifice is an Undead *priest* racial; other Undead classes don't get it.
+  - It now runs only when your character knows the spell (any of the known-spell APIs, or the spellbook), not based on race. It's learned at level 20. Until then it's greyed in the Priest list with "Undead racial: shown once learned", and it turns on by itself when you learn it, without a `/reload` (needs PathPack 0.7.0).
+  - Your enabled/disabled setting carries over. It was always saved under Priest / Dark Sacrifice Guard, so nothing needs migrating.
+  - `/pathpack status` shows it as "[class / Priest, Undead racial]", with a **Learned** line (yes, or no and why).
+
 ## [0.7.1]
 
 ### Changed

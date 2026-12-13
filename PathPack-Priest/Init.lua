@@ -1,6 +1,6 @@
 -- PathPack - Priest: checks for a compatible PathPack core and registers the Priest module.
 -- Feature files check `ns.ok` and do nothing if the core is missing or too old.
-local _, ns = ...
+local ADDON_NAME, ns = ...
 
 local REQUIRED_API = 1
 
@@ -25,3 +25,8 @@ end
 ns.PathPack = core
 core:RegisterModule(ns.MODULE_ID, { name = "Priest", class = "PRIEST" })
 ns.ok = true
+
+-- What's New notes (Changelog.lua is generated from CHANGELOG.md; PathPack 0.7.0+). Shown only on priests.
+if type(core.RegisterChangelog) == "function" and type(ns.CHANGELOG) == "table" then
+	pcall(core.RegisterChangelog, core, ADDON_NAME, ns.CHANGELOG, { title = "PathPack - Priest", moduleId = ns.MODULE_ID })
+end

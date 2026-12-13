@@ -5,9 +5,10 @@
 --   header  28px: "PP" mark, title, version, opacity slider, close button
 --   nav and content each scroll (slim themed scrollbar, shown only on overflow); pages are sized
 --   from their content after each Refresh, so they don't need to know about scrolling
---   nav    170px: GENERAL / RACE / CLASS / INTERFACE, built from the registry (feature.category,
+--   nav    170px: GENERAL / RACE / CLASS / INTERFACE / ABOUT, built from the registry (feature.category,
 --                feature.group). Only what applies to this character is listed: race features only
---                for matching races, class packs for other classes greyed "Not available".
+--                for matching races, class packs for other classes greyed "Not available". A section
+--                with nothing in it (e.g. RACE when no race feature applies) isn't shown.
 --   content     : one page per feature (Enabled, child switches, options, info box), Appearance
 --                (theme presets) and Windows (Show / Lock / Tooltips / Reset per Panel window),
 --                plus pages other PathPack addons add with PathPack:RegisterSettingsPage
@@ -466,7 +467,7 @@ ns.SettingsKit = {
 -- is ns.SettingsKit. build may set page.Refresh = function(self) ... end, which runs every time
 -- the page is shown or the window refreshes. Open it with PathPack:OpenSettings(key).
 local extraPages, extraOrder = {}, {}
-local RESERVED_KEYS = { appearance = true, windows = true }
+local RESERVED_KEYS = { appearance = true, windows = true, about = true }
 
 function PathPack:RegisterSettingsPage(key, def)
 	if type(key) ~= "string" or key == "" or RESERVED_KEYS[key] or key:find("^feature:") then
@@ -536,7 +537,14 @@ local function buildModel()
 					end
 					local g = classGroups[name]
 					g.available = g.available or available
-					table.insert(g.items, entry(module, feature, available))
+					local item = entry(module, feature, available)
+					-- Available class, but the feature isn't usable yet (e.g. a racial not learned): greyed,
+					-- with its note underneath.
+					if available and not ns:FeatureUsable(feature) then
+						item.available = false
+						item.note = feature.unavailableNote or "Not usable on this character yet"
+					end
+					table.insert(g.items, item)
 				end
 			end
 		end
@@ -558,6 +566,7 @@ local function buildModel()
 			for _, item in ipairs(g.items) do
 				item.indent = true
 				section.rows[#section.rows + 1] = item
+				if item.note then section.rows[#section.rows + 1] = { kind = "note", label = item.note } end
 			end
 		end
 	end
@@ -572,8 +581,14 @@ local function buildModel()
 		interface.rows[#interface.rows + 1] = { kind = "item", key = key, label = extraPages[key].label, available = true }
 	end
 
+	-- ABOUT (0.7.0): one page, built by Features/About.lua through ns.aboutPage.
+	local about = { title = "ABOUT", rows = {} }
+	if ns.aboutPage then
+		about.rows[1] = { kind = "item", key = "about", label = ns.aboutPage.label or "About", available = true }
+	end
+
 	local sections = {}
-	for _, section in ipairs({ general, race, class, interface }) do
+	for _, section in ipairs({ general, race, class, interface, about }) do
 		if #section.rows > 0 then sections[#sections + 1] = section end
 	end
 	return sections
@@ -790,7 +805,7 @@ local function buildFeaturePage(entry)
 	page.section:SetText("FEATURE")
 
 	page.rows = {}
-	page.enabledRow = newSwitchRow(page, "Enabled", nil, function(on)
+	page.enabledRow = newSwitchRow(page, feature.enabledLabel or "Enabled", feature.enabledSub, function(on)
 		PathPack:SetFeatureEnabled(module.id, feature.id, on)
 	end)
 	page.rows[#page.rows + 1] = page.enabledRow
@@ -839,9 +854,12 @@ local function buildFeaturePage(entry)
 	page.Refresh = function(self)
 		local available = ns:IsModuleAvailable(module)
 		local enabled = PathPack:IsFeatureEnabled(module.id, feature.id)
+		-- A feature waiting on isAvailable keeps its switches usable (the choice is saved) and says why.
+		local waiting = available and not ns:FeatureUsable(feature)
+		self.note:SetText(waiting and (feature.unavailableNote or "Not usable on this character yet") or "Not available on this character")
 		self.note:ClearAllPoints()
 		self.divider:ClearAllPoints()
-		if available then
+		if available and not waiting then
 			self.note:Hide()
 			self.divider:SetPoint("TOPLEFT", self.desc, "BOTTOMLEFT", 0, -12)
 		else
@@ -1089,6 +1107,10 @@ local function getPage(entry)
 		page = buildAppearancePage()
 	elseif key == "windows" then
 		page = buildWindowsPage()
+	elseif key == "about" and ns.aboutPage then
+		page = newPage()
+		page.Refresh = function() end
+		ns.SafeCall(ns.aboutPage.build, page, ns.SettingsKit)
 	elseif extraPages[key] then
 		page = newPage()
 		page.title:SetText(extraPages[key].label)
@@ -1329,7 +1351,7 @@ local function createWindow()
 	return f
 end
 
--- PathPack:OpenSettings([pageKey]) opens the window, optionally on a page ("appearance", "windows").
+-- PathPack:OpenSettings([pageKey]) opens the window, optionally on a page ("appearance", "windows", "about").
 function PathPack:OpenSettings(pageKey)
 	if not window then createWindow() end
 	if type(pageKey) == "string" then selected = pageKey end

@@ -207,7 +207,7 @@ the debug log once per session.
 
 ## Local testing
 
-This addon lives in the PathPack monorepo (`D:\Dev\PathPack\PathPack-Gear`). The repo's
+This addon lives in the PathPack monorepo (`PathPack-Gear/` in the repo). The repo's
 `scripts\link-addons.ps1` junctions it into the WoW Forever AddOns folder together with the other
 addons; see [Local testing](../README.md#local-testing) in the repo README. Release zips are built
 from this folder's `.pkgmeta`; see [Packaging](../README.md#packaging).

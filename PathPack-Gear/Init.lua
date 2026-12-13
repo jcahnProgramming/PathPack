@@ -38,6 +38,10 @@ ns.coreNote = nil -- why the core isn't used, for /ppgear status
 if ns.hasCore then
 	ns.PathPack = core
 	pcall(core.RegisterModule, core, ns.MODULE_ID, { name = "Gear" })
+	-- What's New notes (Changelog.lua is generated from CHANGELOG.md; PathPack 0.7.0+).
+	if type(core.RegisterChangelog) == "function" and type(ns.CHANGELOG) == "table" then
+		pcall(core.RegisterChangelog, core, ADDON_NAME, ns.CHANGELOG, { title = "PathPack - Gear" })
+	end
 elseif type(core) == "table" then
 	ns.coreNote = ("PathPack is too old (API %s, need %d): using the built-in fallback"):format(tostring(core.API_VERSION), REQUIRED_API)
 else

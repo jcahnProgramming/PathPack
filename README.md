@@ -13,7 +13,7 @@ PathPack is a family of World of Warcraft addons for WoW Forever. Each top-level
 ## Repo layout
 
 ```
-D:\Dev\PathPack\
+<repo>\
   PathPack\              core addon
   PathPack-Priest\       Priest class pack
   PathPack-UI\           UI profiles addon
@@ -73,16 +73,16 @@ The addon folders are linked into the WoW Forever AddOns folder with **directory
 this repo are live in-game after `/reload`:
 
 ```
-C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack         -> D:\Dev\PathPack\PathPack
-C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack-Priest  -> D:\Dev\PathPack\PathPack-Priest
-C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack-UI      -> D:\Dev\PathPack\PathPack-UI
-C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack-Gear    -> D:\Dev\PathPack\PathPack-Gear
+C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack         -> <repo>\PathPack
+C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack-Priest  -> <repo>\PathPack-Priest
+C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack-UI      -> <repo>\PathPack-UI
+C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack-Gear    -> <repo>\PathPack-Gear
 ```
 
 To create or refresh the links, run:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File D:\Dev\PathPack\scripts\link-addons.ps1
+powershell -ExecutionPolicy Bypass -File <repo>\scripts\link-addons.ps1
 ```
 
 The script links every top-level folder that contains a `.toc` file, so new addons and class packs are
@@ -98,7 +98,7 @@ Use `-AddOnsPath <path>` to target a different AddOns folder.
 To link one addon by hand:
 
 ```powershell
-New-Item -ItemType Junction -Path "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack" -Target "D:\Dev\PathPack\PathPack"
+New-Item -ItemType Junction -Path "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack" -Target "<repo>\PathPack"
 ```
 
 To remove a junction, remove only the link with `cmd /c rmdir "<link path>"` (no `/s`). That deletes

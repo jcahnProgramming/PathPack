@@ -12,7 +12,7 @@
 -- only when every table has been copied, so a cancelled or failed capture changes nothing.
 -- Saving is refused in combat. Per-character SavedVariables are captured for the current
 -- character only, under the storage key Core/Character.lua builds the way AceDB-3.0 MINOR 40 does
--- ("Path Vexley" on Forever). Each captured AceDB database's own keys are recorded per global in
+-- ("Name Surname" on Forever). Each captured AceDB database's own keys are recorded per global in
 -- addons[addon].aceKeys, with sharedCharKey set when one can't tell same-named characters apart.
 local _, ns = ...
 if not ns.ok then return end
@@ -142,7 +142,7 @@ local function sourceInfo()
 	}
 end
 
--- Profiles.SourceDisplay(profile) -> "Path Vexley · PvE ruleset (Shadow Priest)".
+-- Profiles.SourceDisplay(profile) -> "Name Surname · PvE ruleset (Shadow Priest)".
 function Profiles.SourceDisplay(p)
 	local s = p.source or {}
 	local who = ns.Character.Display(s.fullName or s.character, s.ruleset)
@@ -154,8 +154,8 @@ end
 -- Earlier character keys
 ---------------------------------------------------------------------------
 -- Per-character captures were stored under keys that don't tell same-named characters apart:
---   0.2.0: "Path-Unknown" (UnitName .. "-" .. (GetRealmName() or "Unknown"))
---   0.2.1: "Path - "      (a live AceDB database's key, which could be the old AceDB format)
+--   0.2.0: "Name-Unknown" (UnitName .. "-" .. (GetRealmName() or "Unknown"))
+--   0.2.1: "Name - "      (a live AceDB database's key, which could be the old AceDB format)
 -- A profile's per-character captures always come from its source character, so they move to this
 -- character's storage key when the character you're on is that source:
 --   - the profile's source.surname is this character's surname (0.2.1 recorded it), or, when there

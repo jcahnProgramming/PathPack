@@ -3,6 +3,14 @@
 All notable changes to PathPack - Gear are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.2.2]
+
+### Added
+- What's New notes for PathPack - Gear in PathPack's What's New window (needs PathPack 0.7.0; without PathPack nothing changes).
+
+### Changed
+- The README uses a repo-relative path.
+
 ## [0.2.1]
 
 ### Fixed

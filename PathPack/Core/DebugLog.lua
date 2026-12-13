@@ -178,7 +178,7 @@ local function ruleset()
 	return "PvE"
 end
 
--- "Path Vexley · PvE ruleset" on WoW Forever (surnames, rulesets), "Name-Realm" elsewhere.
+-- "Name Surname · PvE ruleset" on WoW Forever (surnames, rulesets), "Name-Realm" elsewhere.
 local function characterDisplay()
 	local name, second = safe(UnitNameUnmodified, "player")
 	if type(name) ~= "string" then name, second = safe(UnitName, "player") end

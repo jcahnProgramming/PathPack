@@ -13,7 +13,7 @@
     The AddOns folder to link into. Defaults to the WoW Forever AddOns folder.
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File D:\Dev\PathPack\scripts\link-addons.ps1
+    powershell -ExecutionPolicy Bypass -File <repo>\scripts\link-addons.ps1
 #>
 param(
     [string]$AddOnsPath = "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns"
