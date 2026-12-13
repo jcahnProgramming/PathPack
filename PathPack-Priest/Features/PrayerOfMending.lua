@@ -55,11 +55,21 @@
 --         and charge count itself (button:SetIcon / SetDurationBar / SetDurationCooldown /
 --         SetApplicationCount); we only add the unit's name (SetText). Nothing comes back to Lua, so
 --         nothing is decided from it. Built and changed out of combat only, on a host frame parented
---         to UIParent (never to the tracker frame, so the tracker can't become protected). Any error
---         turns the overlay off for the session. Option "Client-drawn live overlay" (default on).
+--         to UIParent (never to the tracker frame, so the tracker can't become protected). An error
+--         creating containers turns the overlay off for the session. Option "Client-drawn live
+--         overlay" (default on).
+--         0.7.3 (confirmed working in combat on Forever): each slot button is built in independent
+--         steps (frame, background, icon, timer, name, charges, tag), each pcall'd, counted in
+--         diag.overlay.steps and logged once on failure; every FontString gets its font before any
+--         text (0.7.2 died on "Font not set" right after the client wired the icon: a bare icon). The
+--         button is the tracker's size and layout with an opaque background, one level above it, so
+--         a filled slot fully covers the tracker; with no slot shown the tracker is what you see.
+--         Test overlay (settings, out of combat) adds one of your own buffs to the "player"
+--         container's spell list for 15 s.
 --      Tier 1 (cast timer) stays the fallback whenever tier 3 sees nothing; tier 2 is unchanged.
 --
--- Display states: active (confirmed), active (estimated: our clock only, dimmer text and "~"),
+-- Display states: active (confirmed), active (estimated: our clock only, dimmer text and "est."; not
+-- "~", which Expressway draws like a minus),
 -- unconfirmed (our clock ran out in combat: "PoM: last on <name>" + "unconfirmed", gray, until the
 -- next cast or the after-combat rescan), hidden (nothing out; unless "Always show" is on or the frame
 -- is unlocked for moving).
@@ -154,6 +164,8 @@ local diag = {
 	scans = 0, blockedScans = 0, lastScan = nil, lastScanResult = "not scanned yet",
 	auraErrors = 0, lastAuraError = nil,
 	casts = 0, castSecret = 0, sentSecretTarget = 0, chargesSecretShown = 0,
+	nameSource = nil,    -- where the last cast's holder name came from (0.7.3)
+	knownDeferred = 0,   -- "not known" answers in combat, deferred until it ends (0.7.3)
 	-- Tier 3a: per-unit listener (combat only; see the header)
 	live = {
 		perUnit = {},        -- [unit] = { readable = n, secret = n } combat UNIT_AURA payloads
@@ -164,7 +176,8 @@ local diag = {
 		lastFoundUnit = nil, lastFoundAt = nil,
 	},
 	-- Tier 3b: client-drawn overlay (AuraContainer)
-	overlay = { state = "not built", err = nil, containers = 0, buttons = 0, wired = {}, missing = {} },
+	-- steps: [step] = { ok, failed, lastErr } per button setup step (0.7.3)
+	overlay = { state = "not built", err = nil, containers = 0, buttons = 0, wired = {}, missing = {}, steps = {} },
 }
 
 local LIVE_APIS = { "GetAuraSlots", "GetAuraDataBySlot", "GetAuraDataByAuraInstanceID",
@@ -280,14 +293,27 @@ local function stripRuleset(name)
 	return (name:gsub("%-.*$", ""))
 end
 
--- Group unit whose plain name is `name`, or nil.
+-- Group unit whose plain name is `name`, or nil. On WoW Forever characters have surnames: a cast's
+-- target text can be the full "Name Surname" while UnitName (and raid frames) give only "Name"
+-- (0.7.3). So an exact match wins, else the one unit whose name is followed by a space. Two
+-- candidates (two "Name ..." in the group) count as no match.
 local function unitByName(name)
 	if type(name) ~= "string" or name == "" then return nil end
 	name = stripRuleset(name)
+	local exact, prefixed, count = nil, nil, 0
 	for _, unit in ipairs(groupUnits()) do
 		local n = unitName(unit)
-		if n and n == name then return unit end
+		if n then
+			if n == name then
+				exact = exact or unit
+			elseif name:sub(1, #n + 1) == n .. " " then
+				if prefixed == nil or not safeValue(UnitIsUnit, prefixed, unit) then count = count + 1 end
+				prefixed = prefixed or unit
+			end
+		end
 	end
+	if exact then return exact end
+	if count == 1 then return prefixed end
 	return nil
 end
 
@@ -743,7 +769,7 @@ local function createFrame()
 	-- Bottom line: bar + seconds, or a status line.
 	f.time:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -5, 5)
 	f.time:SetJustifyH("RIGHT")
-	f.time:SetWidth(34)
+	f.time:SetWidth(54) -- room for "12 est." (0.7.3)
 	f.bar = CreateFrame("StatusBar", nil, f)
 	f.bar:SetPoint("BOTTOMLEFT", f.icon, "BOTTOMRIGHT", 6, 2)
 	f.bar:SetPoint("RIGHT", f.time, "LEFT", -4, 0)
@@ -929,7 +955,8 @@ render = function()
 			f.time:SetTextColor(themeColor("accent", 0.25, 0.76, 0.79))
 			f.time:Show()
 		else
-			f.time:SetText((estimated and "~" or "") .. formatSeconds(left))
+			-- "est.", not "~": Expressway draws "~" like a minus, so "~12" read as "-12" (0.7.3).
+			f.time:SetText(formatSeconds(left) .. (estimated and " est." or ""))
 			if estimated then
 				f.time:SetTextColor(themeColor("buff.estimated", 0.82, 0.82, 0.82))
 			else
@@ -987,12 +1014,25 @@ local function onCast(spellID)
 	local targetRaw, targetPlain = nil, nil
 	if sent then targetRaw, targetPlain = sent.targetRaw, sent.targetPlain end
 	-- targetRaw may be secret: hasValue checks that first; only targetPlain is ever compared.
+	local source
 	if not hasValue(targetRaw) or targetPlain == "" then
 		-- No target name (self-cast or no target): it's on you.
 		local p, r = unitName("player")
 		targetRaw, targetPlain = r, p
+		source = "self-cast (no target name): you"
 	end
 	local unit = targetPlain and unitByName(targetPlain) or nil
+	if unit and not source then
+		-- Shown as the unit's own name, like raid frames ("Undead", not "Undead Warriors").
+		local p, r = unitName(unit)
+		if p then targetRaw, targetPlain = r, p end
+		source = ("cast target text matched group unit %s; shown as its unit name"):format(unit)
+	elseif not source then
+		source = IsSecret(targetRaw)
+			and "cast target text, secret: shown exactly as the game sent it (full name; can't be matched to a group unit)"
+			or "cast target text, plain, not in your group: shown as sent"
+	end
+	diag.nameSource = source
 	pom = {
 		holderRaw = targetRaw, holderPlain = targetPlain and stripRuleset(targetPlain), holderUnit = unit,
 		holderClass = unitClass(unit),
@@ -1480,7 +1520,8 @@ end
 -- Tier 3b: client-drawn overlay (AuraContainer). See the header.
 ---------------------------------------------------------------------------
 local OVERLAY_SLOT = "pom"
-local overlay = { host = nil, containers = {}, off = false, pending = false }
+local overlay = { host = nil, containers = {}, off = false, pending = false, test = nil, testSeq = 0 }
+local overlayTestActive, endOverlayTest -- defined with the test overlay below
 
 local function overlayFail(what, err)
 	overlay.off = true
@@ -1490,9 +1531,11 @@ local function overlayFail(what, err)
 	if overlay.host then pcall(overlay.host.Hide, overlay.host) end
 end
 
-local function overlayCandidates()
+-- The slot's spell list: your PoM buff IDs, plus the test buff on "player" while a test runs.
+local function overlayCandidates(unit)
 	local ids = {}
 	for id in pairs(buffIDs) do ids[id] = true end
+	if unit == "player" and overlay.test then ids[overlay.test.spellID] = true end
 	return { includeSpellIDs = ids }
 end
 
@@ -1514,102 +1557,231 @@ local function syncOverlay()
 	overlay.host:SetFrameLevel((frame:GetFrameLevel() or 1) + 20)
 end
 
-local function setOverlayName(c, b)
-	local _, raw = unitName(c.ppUnit)
-	if hasValue(raw) then b.ppName:SetText(raw) else b.ppName:SetText("") end -- may be secret: the client draws it
-	local r, g, bl = classColor(unitClass(c.ppUnit))
-	if not r then r, g, bl = themeColor("text.primary", 1, 1, 1) end
-	b.ppName:SetTextColor(r, g, bl)
-	b.ppCount:SetShown(option("showCharges") and true or false)
+local OVERLAY_STEPS = { "frame", "background", "icon", "timer", "name", "charges", "tag" }
+local TEST_SECONDS = 15
+
+-- Gives `fs` a font before it ever gets text. A FontString without one errors on SetText ("Font not
+-- set"): in 0.7.2 that stopped the button setup right after the client had wired the icon, leaving
+-- a bare icon. Theme:ApplyFont falls back to a safe font; GameFontNormalSmall is the last resort.
+local function ensureFont(fs, delta)
+	pcall(setFont, fs, delta)
+	local ok, font = pcall(fs.GetFont, fs)
+	if ok and not IsSecret(font) and font ~= nil then return end
+	if fs.SetFontObject and _G.GameFontNormalSmall then fs:SetFontObject(_G.GameFontNormalSmall) end
 end
 
-local function styleOverlayButton(b)
-	local r, g, bl = themeColor("panel.background", 0.08, 0.08, 0.08, 1)
-	b.ppBg:SetColorTexture(r, g, bl, 1) -- opaque: it covers the tracker's own (estimated) line
-	for _, edge in ipairs(b.ppEdges) do edge:SetColorTexture(themeColor("accent", 0.25, 0.76, 0.79, 1)) end
-	setFont(b.ppName, 0)
-	setFont(b.ppCount, 0)
-	setFont(b.ppTag, -1)
-	b.ppTag:SetTextColor(themeColor("accent", 0.25, 0.76, 0.79, 1))
-	b.ppCount:SetTextColor(themeColor("text.primary", 1, 1, 1))
+-- One button setup or styling step: pcall'd on its own, counted, logged once per step on failure,
+-- so a cosmetic failure never blocks the others.
+local function overlayStep(name, fn, ...)
+	local steps = diag.overlay.steps
+	local st = steps[name]
+	if not st then
+		st = { ok = 0, failed = 0 }
+		steps[name] = st
+	end
+	local ok, err = pcall(fn, ...)
+	if ok then
+		st.ok = st.ok + 1
+	else
+		st.failed = st.failed + 1
+		st.lastErr = tostring(err)
+		logOnce("overlayStep:" .. name, ("client overlay: button step \"%s\" failed: %s"):format(name, st.lastErr))
+	end
+	return ok
+end
+
+-- Hands one of our regions to the client (b:SetIcon(tex) and so on). Records what worked.
+local function wire(b, method, ...)
+	local d = diag.overlay
+	local fn = b[method]
+	if type(fn) ~= "function" then
+		d.missing[method] = "not on this client"
+		return false
+	end
+	local ok, err = pcall(fn, b, ...)
+	if not ok then
+		d.missing[method] = tostring(err)
+		return false
+	end
+	d.wired[method] = true
+	d.missing[method] = nil
+	return true
+end
+
+local function edges(parent, layer, target)
+	local t = {}
+	for i = 1, 4 do t[i] = parent:CreateTexture(nil, layer) end
+	target = target or parent
+	t[1]:SetPoint("TOPLEFT", target, "TOPLEFT"); t[1]:SetPoint("TOPRIGHT", target, "TOPRIGHT"); t[1]:SetHeight(1)
+	t[2]:SetPoint("BOTTOMLEFT", target, "BOTTOMLEFT"); t[2]:SetPoint("BOTTOMRIGHT", target, "BOTTOMRIGHT"); t[2]:SetHeight(1)
+	t[3]:SetPoint("TOPLEFT", target, "TOPLEFT"); t[3]:SetPoint("BOTTOMLEFT", target, "BOTTOMLEFT"); t[3]:SetWidth(1)
+	t[4]:SetPoint("TOPRIGHT", target, "TOPRIGHT"); t[4]:SetPoint("BOTTOMRIGHT", target, "BOTTOMRIGHT"); t[4]:SetWidth(1)
+	return t
+end
+
+-- Overlay button layout: exactly the tracker frame's size and layout, so a filled slot covers the
+-- tracker and looks like it in its "confirmed (live)" state.
+local function placeButton(c, b)
+	b:ClearAllPoints()
+	b:SetPoint("TOPLEFT", c, "TOPLEFT", 0, 0)
+	b:SetSize(FRAME_W, FRAME_H)
+end
+
+local function styleBackground(b)
+	b.ppBg:SetColorTexture(themeColor("panel.background", 0.08, 0.08, 0.08, 1))
+	b.ppBg:SetAlpha(1) -- opaque: it fully covers the tracker's own (estimated) line below
+	for _, e in ipairs(b.ppEdges) do e:SetColorTexture(themeColor("accent", 0.25, 0.76, 0.79, 1)) end
+end
+
+local function styleIcon(b)
+	for _, e in ipairs(b.ppRing) do e:SetColorTexture(themeColor("panel.border", 0.23, 0.23, 0.23, 1)) end
+end
+
+local function styleTimer(b)
 	b.ppBarBg:SetColorTexture(themeColor("switch.off", 1, 1, 1, 0.16))
 	local ar, ag, ab = themeColor("accent", 0.25, 0.76, 0.79)
 	b.ppBar:SetStatusBarColor(ar, ag, ab, 1)
 end
 
--- The client calls this when it creates the slot's button. We build the look; the client fills it.
-local function initOverlayButton(c, b)
-	local d = diag.overlay
-	d.buttons = d.buttons + 1
-	local function wire(method, ...)
-		local fn = b[method]
-		if type(fn) ~= "function" then
-			d.missing[method] = "not on this client"
-			return false
-		end
-		local ok, err = pcall(fn, b, ...)
-		if not ok then
-			d.missing[method] = tostring(err)
-			return false
-		end
-		d.wired[method] = true
-		return true
+-- Name of the container's unit, class-colored where the class is plain. A secret name goes straight
+-- to SetText (the client draws it); it's never inspected.
+local function styleName(c, b)
+	ensureFont(b.ppName, 0)
+	local raw
+	if overlay.test and c.ppUnit == "player" then
+		local _, r = unitName("player")
+		raw = r
+	else
+		local _, r = unitName(c.ppUnit)
+		raw = r
 	end
-	b:ClearAllPoints()
-	b:SetPoint("TOPLEFT", c, "TOPLEFT", 0, 0)
-	b:SetSize(FRAME_W, FRAME_H)
-	wire("SetMouseMotionEnabled", false) -- clicks and tooltips go to the tracker frame below
-	if b.EnableMouse then pcall(b.EnableMouse, b, false) end
+	if hasValue(raw) then b.ppName:SetText(raw) else b.ppName:SetText("") end
+	local r, g, bl = classColor(unitClass(c.ppUnit))
+	if not r then r, g, bl = themeColor("text.primary", 1, 1, 1) end
+	b.ppName:SetTextColor(r, g, bl)
+end
 
+local function styleCharges(b)
+	ensureFont(b.ppCount, 0)
+	b.ppCount:SetTextColor(themeColor("text.primary", 1, 1, 1))
+	b.ppCount:SetShown(option("showCharges") and true or false)
+end
+
+local function styleTag(b)
+	ensureFont(b.ppTag, -1)
+	b.ppTag:SetText(overlay.test and "test" or "live")
+	b.ppTag:SetTextColor(themeColor("accent", 0.25, 0.76, 0.79, 1))
+end
+
+-- Restyles a built button (theme, options, test mode). Out of combat; each part on its own.
+local function styleOverlayButton(c, b)
+	if b.ppBg then overlayStep("background", styleBackground, b) end
+	if b.ppRing then overlayStep("icon", styleIcon, b) end
+	if b.ppBar then overlayStep("timer", styleTimer, b) end
+	if b.ppName then overlayStep("name", styleName, c, b) end
+	if b.ppCount then overlayStep("charges", styleCharges, b) end
+	if b.ppTag then overlayStep("tag", styleTag, b) end
+end
+
+-- Setup steps. The client calls initOverlayButton when it creates the slot's button; we build the
+-- look, the client fills it (icon, time, charges).
+local function buildFrame(c, b)
+	placeButton(c, b)
+	wire(b, "SetMouseMotionEnabled", false) -- clicks and tooltips go to the tracker frame below
+	if b.EnableMouse then b:EnableMouse(false) end
+end
+
+local function buildBackground(b)
 	b.ppBg = b:CreateTexture(nil, "BACKGROUND")
 	b.ppBg:SetAllPoints(b)
-	b.ppEdges = {}
-	for i = 1, 4 do b.ppEdges[i] = b:CreateTexture(nil, "BORDER") end
-	b.ppEdges[1]:SetPoint("TOPLEFT"); b.ppEdges[1]:SetPoint("TOPRIGHT"); b.ppEdges[1]:SetHeight(1)
-	b.ppEdges[2]:SetPoint("BOTTOMLEFT"); b.ppEdges[2]:SetPoint("BOTTOMRIGHT"); b.ppEdges[2]:SetHeight(1)
-	b.ppEdges[3]:SetPoint("TOPLEFT"); b.ppEdges[3]:SetPoint("BOTTOMLEFT"); b.ppEdges[3]:SetWidth(1)
-	b.ppEdges[4]:SetPoint("TOPRIGHT"); b.ppEdges[4]:SetPoint("BOTTOMRIGHT"); b.ppEdges[4]:SetWidth(1)
+	b.ppEdges = edges(b, "BORDER")
+	styleBackground(b)
+end
 
+local function buildIcon(b)
 	b.ppIcon = b:CreateTexture(nil, "ARTWORK")
 	b.ppIcon:SetPoint("LEFT", b, "LEFT", PAD, 0)
 	b.ppIcon:SetSize(ICON_SIZE, ICON_SIZE)
 	b.ppIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-	if not wire("SetIcon", b.ppIcon) then b.ppIcon:SetTexture(frame and frame.texture or FALLBACK_ICON) end
+	b.ppIcon:SetTexture(frame and frame.texture or FALLBACK_ICON) -- until the client sets its own
+	b.ppRing = edges(b, "OVERLAY", b.ppIcon)
+	styleIcon(b)
+	wire(b, "SetIcon", b.ppIcon)
+end
 
-	b.ppCount = b:CreateFontString(nil, "OVERLAY")
-	b.ppCount:SetPoint("TOPRIGHT", b, "TOPRIGHT", -5, -5)
-	b.ppCount:SetJustifyH("RIGHT")
-	b.ppName = b:CreateFontString(nil, "OVERLAY")
-	b.ppName:SetPoint("TOPLEFT", b.ppIcon, "TOPRIGHT", 6, -1)
-	b.ppName:SetPoint("RIGHT", b, "RIGHT", -28, 0)
-	b.ppName:SetJustifyH("LEFT")
-	if b.ppName.SetWordWrap then b.ppName:SetWordWrap(false) end
-	b.ppTag = b:CreateFontString(nil, "OVERLAY")
-	b.ppTag:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -5, 5)
-	b.ppTag:SetJustifyH("RIGHT")
-	b.ppTag:SetText("live")
-
+local function buildTimer(b)
+	-- Bar: the client drives it from the aura's duration. Countdown numbers: the Cooldown frame on
+	-- the icon, from the same duration (swipe + numbers), like the tracker's live time.
 	b.ppBar = CreateFrame("StatusBar", nil, b)
-	b.ppBar:SetPoint("BOTTOMLEFT", b.ppIcon, "BOTTOMRIGHT", 6, 2)
-	b.ppBar:SetPoint("RIGHT", b.ppTag, "LEFT", -4, 0)
+	b.ppBar:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", PAD + ICON_SIZE + 6, 2 + (FRAME_H - ICON_SIZE) / 2)
+	b.ppBar:SetPoint("RIGHT", b, "RIGHT", -40, 0)
 	b.ppBar:SetHeight(BAR_H)
 	b.ppBar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
 	if b.ppBar.EnableMouse then b.ppBar:EnableMouse(false) end
 	b.ppBarBg = b.ppBar:CreateTexture(nil, "BACKGROUND")
 	b.ppBarBg:SetAllPoints(b.ppBar)
-	if not wire("SetDurationBar", b.ppBar) then b.ppBar:Hide() end
-
+	styleTimer(b)
+	if not wire(b, "SetDurationBar", b.ppBar) then b.ppBar:Hide() end
+	local anchor = b.ppIcon or b
 	b.ppCd = CreateFrame("Cooldown", nil, b, "CooldownFrameTemplate")
-	b.ppCd:SetAllPoints(b.ppIcon)
+	if b.ppIcon then b.ppCd:SetAllPoints(anchor) else b.ppCd:SetPoint("LEFT", b, "LEFT", PAD, 0); b.ppCd:SetSize(ICON_SIZE, ICON_SIZE) end
 	if b.ppCd.SetDrawEdge then b.ppCd:SetDrawEdge(false) end
 	if b.ppCd.SetHideCountdownNumbers then b.ppCd:SetHideCountdownNumbers(false) end
 	if b.ppCd.EnableMouse then b.ppCd:EnableMouse(false) end
-	wire("SetDurationCooldown", b.ppCd)
-	wire("SetApplicationCount", b.ppCount)
+	wire(b, "SetDurationCooldown", b.ppCd)
+end
 
-	c.ppButtons[#c.ppButtons + 1] = b
-	styleOverlayButton(b)
-	setOverlayName(c, b)
+-- Text sits on its own child frame, above the cooldown swipe. Every FontString gets its font first.
+local function textLayer(b)
+	if b.ppText then return b.ppText end
+	local t = CreateFrame("Frame", nil, b)
+	t:SetAllPoints(b)
+	t:SetFrameLevel((b:GetFrameLevel() or 1) + 5)
+	if t.EnableMouse then t:EnableMouse(false) end
+	b.ppText = t
+	return t
+end
+
+local function buildName(c, b)
+	local fs = textLayer(b):CreateFontString(nil, "OVERLAY")
+	ensureFont(fs, 0)
+	fs:SetPoint("TOPLEFT", b, "TOPLEFT", PAD + ICON_SIZE + 6, -((FRAME_H - ICON_SIZE) / 2) - 1)
+	fs:SetPoint("RIGHT", b, "RIGHT", -28, 0)
+	fs:SetJustifyH("LEFT")
+	if fs.SetWordWrap then fs:SetWordWrap(false) end
+	b.ppName = fs
+	styleName(c, b)
+end
+
+local function buildCharges(b)
+	local fs = textLayer(b):CreateFontString(nil, "OVERLAY")
+	ensureFont(fs, 0) -- before the client ever sets the count
+	fs:SetPoint("TOPRIGHT", b, "TOPRIGHT", -5, -5)
+	fs:SetJustifyH("RIGHT")
+	b.ppCount = fs
+	styleCharges(b)
+	wire(b, "SetApplicationCount", fs)
+end
+
+local function buildTag(b)
+	local fs = textLayer(b):CreateFontString(nil, "OVERLAY")
+	ensureFont(fs, -1)
+	fs:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -5, 5)
+	fs:SetJustifyH("RIGHT")
+	b.ppTag = fs
+	styleTag(b)
+end
+
+local function initOverlayButton(c, b)
+	diag.overlay.buttons = diag.overlay.buttons + 1
+	c.ppButtons[#c.ppButtons + 1] = b -- first: restyling reaches it even if a step below fails
+	overlayStep("frame", buildFrame, c, b)
+	overlayStep("background", buildBackground, b)
+	overlayStep("icon", buildIcon, b)
+	overlayStep("timer", buildTimer, b)
+	overlayStep("name", buildName, c, b)
+	overlayStep("charges", buildCharges, b)
+	overlayStep("tag", buildTag, b)
 end
 
 local function newContainer(unit)
@@ -1635,7 +1807,7 @@ local function newContainer(unit)
 					logOnce("overlayButton", "client overlay: " .. diag.overlay.err)
 				end
 			end,
-			candidateFilters = overlayCandidates(),
+			candidateFilters = overlayCandidates(unit),
 			sortMethod = type(sortMethods) == "table" and sortMethods.Default or nil,
 			sortDirection = type(sortDirections) == "table" and sortDirections.Normal or nil,
 		})
@@ -1683,8 +1855,8 @@ local function rebuildOverlay()
 			end)
 		end
 	end
-	local candidates = overlayCandidates()
 	for _, unit in ipairs(live.units) do
+		local candidates = overlayCandidates(unit)
 		local c = overlay.containers[unit]
 		if not c then
 			c = newContainer(unit)
@@ -1704,16 +1876,99 @@ local function rebuildOverlay()
 			end
 		end
 		for _, b in ipairs(c.ppButtons) do
-			setOverlayName(c, b)
-			styleOverlayButton(b)
+			overlayStep("frame", placeButton, c, b)
+			styleOverlayButton(c, b)
 		end
 	end
 	diag.overlay.state = ("active on %d unit%s"):format(#live.units, #live.units == 1 and "" or "s")
 end
 
 local function hideOverlay()
-	if overlay.host and not inCombat() then overlay.host:Hide() end
+	if overlay.host then
+		if inCombat() then
+			overlay.pending = true -- can't hide the client's frames in combat: done when it ends
+		else
+			overlay.host:Hide()
+		end
+	end
 	if not overlay.off then diag.overlay.state = "idle (tracker not running)" end
+end
+
+---------------------------------------------------------------------------
+-- Test overlay (settings button, out of combat): one of your own buffs on the "player" container
+-- for TEST_SECONDS, to see the styled slot without a pull. Then the PoM-only filter is restored.
+---------------------------------------------------------------------------
+overlayTestActive = function()
+	return overlay.test ~= nil
+end
+
+-- A HELPFUL|PLAYER buff on you with a plain spell ID that isn't PoM. Returns id, name | nil, why.
+local function findOwnBuff()
+	local fallbackWhy = "no buff of yours is on you: cast Inner Fire or Power Word: Fortitude on yourself first"
+	for index = 1, MAX_AURAS do
+		local ok, aura = readAura("player", index)
+		if not ok then return nil, "aura data isn't readable right now (" .. tostring(aura) .. ")" end
+		if not isSecretTable(aura) and aura == nil then break end
+		local id = plainField(aura, "spellId")
+		if type(id) == "number" and not buffIDs[id] then
+			local name = plainField(aura, "name")
+			return id, type(name) == "string" and name or ("spell " .. id)
+		end
+	end
+	return nil, fallbackWhy
+end
+
+local function setPlayerFilter(c)
+	c:SetAuraSlotCandidateFilters(OVERLAY_SLOT, overlayCandidates("player"))
+	if c.UpdateAllAuras then c:UpdateAllAuras() end
+end
+
+-- Ends the test. direct: change the container now (PLAYER_REGEN_DISABLED still allows it).
+endOverlayTest = function(why, direct)
+	local test = overlay.test
+	if not test then return end
+	overlay.test = nil
+	overlay.testSeq = (overlay.testSeq or 0) + 1
+	diag.overlay.lastTest = ("%s (%s)"):format(test.name, why)
+	local c = overlay.containers.player
+	if c and (direct or not inCombat()) then
+		local ok, err = pcall(setPlayerFilter, c)
+		if not ok then
+			log("test overlay: couldn't restore the PoM-only filter now (" .. tostring(err) .. "); retried after combat.")
+			overlay.pending = true
+		end
+		for _, b in ipairs(c.ppButtons) do styleOverlayButton(c, b) end
+	else
+		overlay.pending = true -- rebuildOverlay restores every container's PoM-only filter after combat
+	end
+end
+
+-- Returns true, buffName | false, why.
+local function startOverlayTest()
+	if inCombat() then return false, "out of combat only" end
+	if overlay.off then return false, "the client overlay is off for this session: " .. tostring(diag.overlay.err) end
+	if not (running and known) then return false, "the tracker isn't running (Prayer of Mending not known)" end
+	if not option("liveOverlay") then return false, "turn on \"Client-drawn live overlay\" first" end
+	if overlay.test then endOverlayTest("restarted") end
+	rebuildOverlay()
+	local c = overlay.containers.player
+	if not c then return false, "no overlay for you yet (" .. tostring(diag.overlay.state) .. ")" end
+	local id, name = findOwnBuff()
+	if not id then return false, name end
+	overlay.test = { spellID = id, name = name, untilAt = GetTime() + TEST_SECONDS }
+	local ok, err = pcall(setPlayerFilter, c)
+	if not ok then
+		overlay.test = nil
+		return false, "couldn't change the overlay's filter: " .. tostring(err)
+	end
+	for _, b in ipairs(c.ppButtons) do styleOverlayButton(c, b) end
+	overlay.testSeq = (overlay.testSeq or 0) + 1
+	local seq = overlay.testSeq
+	C_Timer.After(TEST_SECONDS, protect(function()
+		if overlay.testSeq == seq then endOverlayTest("time up") end
+	end))
+	log(("test overlay: showing %s (spell %d) on you for %d s."):format(name, id, TEST_SECONDS))
+	return true, name
 end
 
 -- Roster: one listener (and one overlay container) per group unit. Out of combat only.
@@ -1823,9 +2078,19 @@ local function stopTracking()
 	hideOverlay()
 end
 
+local knownRecheckAfterCombat = false
+
 local function recheckKnown(why)
 	if not running then return end
 	local was = known
+	-- In combat, spell APIs can say "not known" for a spell you know. Turning the tracker off then
+	-- hid it while the overlay (which can't be hidden in combat) went on drawing, leaving a bare icon
+	-- (0.7.3). Known stays known until combat ends; then it's checked again.
+	if was and inCombat() then
+		knownRecheckAfterCombat = true
+		diag.knownDeferred = diag.knownDeferred + 1
+		return
+	end
 	known = resolveSpells()
 	frame.texture = pomTexture()
 	if known and not was then
@@ -1907,12 +2172,18 @@ eventFrame:SetScript("OnEvent", protect(function(_, event, ...)
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		scheduleRecheck(event)
 	elseif event == "PLAYER_REGEN_DISABLED" then
+		-- Still allowed to change the overlay during this event: end a running test now.
+		if overlayTestActive() then endOverlayTest("combat started", true) end
 		combatFlag = true
 		combatStartedAt = GetTime()
 		render()
 	elseif event == "PLAYER_REGEN_ENABLED" then
 		combatFlag = false
 		readErrorAt = nil
+		if knownRecheckAfterCombat then
+			knownRecheckAfterCombat = false
+			scheduleRecheck("combat ended")
+		end
 		evaluateLive()
 		if live.rebuildPending then
 			rebuildListeners()
@@ -1966,8 +2237,8 @@ local function pomLine()
 	if state == "confirmed" then
 		word = pom.basis == "live" and "|cff40ff40confirmed (live)|r" or "|cff40ff40confirmed|r"
 	end
-	return ("PoM: on %s, %s%.0fs left, charges %s, %s (basis %s)"):format(holder, state == "estimated" and "~" or "",
-		max(0, pom.expiresAt - GetTime()), charges, word, tostring(pom.basis))
+	return ("PoM: on %s, %.0fs left%s, charges %s, %s (basis %s)"):format(holder,
+		max(0, pom.expiresAt - GetTime()), state == "estimated" and " (est.)" or "", charges, word, tostring(pom.basis))
 end
 
 -- "player party1-4", "raid1-25"
@@ -2024,6 +2295,41 @@ local function liveStatus(add)
 	if L.cooldownErr then add("  Cooldown:SetCooldownFromDurationObject: |cffff4040%s|r", L.cooldownErr) end
 	local o = diag.overlay
 	add("Tier 3 overlay (client-drawn AuraContainer): %s%s", o.state, o.err and (" (|cffff4040" .. o.err .. "|r)") or "")
+	if overlay.host then
+		local okS, shown = pcall(overlay.host.IsShown, overlay.host)
+		local okW, w = pcall(overlay.host.GetWidth, overlay.host)
+		local okH, h = pcall(overlay.host.GetHeight, overlay.host)
+		local cShown, bShown, bTotal = 0, 0, 0
+		for _, c in pairs(overlay.containers) do
+			local ok, v = pcall(c.IsShown, c)
+			if ok and not IsSecret(v) and v then cShown = cShown + 1 end
+			for _, b in ipairs(c.ppButtons) do
+				bTotal = bTotal + 1
+				local okB, vb = pcall(b.IsShown, b)
+				if okB and not IsSecret(vb) and vb then bShown = bShown + 1 end
+			end
+		end
+		local size = (okW and okH and not IsSecret(w) and not IsSecret(h) and type(w) == "number" and type(h) == "number")
+			and ("%dx%d"):format(w, h) or "?"
+		add("  Host: %s, %s; containers shown: %d; slot buttons: %d created, %d shown now", (okS and not IsSecret(shown) and shown) and "shown" or "hidden",
+			size, cShown, bTotal, bShown)
+	end
+	do
+		local parts = {}
+		for _, name in ipairs(OVERLAY_STEPS) do
+			local st = o.steps[name]
+			if st then
+				parts[#parts + 1] = ("%s %d ok%s"):format(name, st.ok,
+					st.failed > 0 and (", |cffff4040%d failed|r (%s)"):format(st.failed, tostring(st.lastErr)) or "")
+			end
+		end
+		add("  Button setup steps: %s", #parts > 0 and table.concat(parts, "; ") or "none run yet (no slot button created)")
+	end
+	if overlay.test then
+		add("  Test overlay: |cffffd100running|r with %s, %.0fs left", overlay.test.name, max(0, overlay.test.untilAt - GetTime()))
+	else
+		add("  Test overlay: off%s", o.lastTest and (" (last: " .. o.lastTest .. ")") or "")
+	end
 	if o.containers > 0 then
 		local wired, missing = {}, {}
 		for method in pairs(o.wired) do wired[#wired + 1] = method end
@@ -2047,6 +2353,10 @@ local function getStatus()
 	add("Cast IDs: %s; buff IDs: %s", #diag.castIDs > 0 and table.concat(diag.castIDs, " ") or "none",
 		#diag.buffIDs > 0 and table.concat(diag.buffIDs, " ") or "none (matched by name)")
 	add("Casts seen: %d (%d with a secret spell ID, %d secret target names)", diag.casts, diag.castSecret, diag.sentSecretTarget)
+	add("Holder name (last cast): %s", diag.nameSource or "no cast yet")
+	if diag.knownDeferred > 0 then
+		add("Spell checks in combat: %d \"not known\" answer%s ignored until combat ended", diag.knownDeferred, diag.knownDeferred == 1 and "" or "s")
+	end
 	add("Aura scans: %d (%d blocked), last %s; aura API errors: %d%s", diag.scans, diag.blockedScans, diag.lastScanResult,
 		diag.auraErrors, diag.lastAuraError and (" (" .. diag.lastAuraError .. ")") or "")
 	add("Options: always show %s, charges %s, live overlay %s, scale %d%%, frame %s", option("alwaysShow") and "on" or "off",
@@ -2138,8 +2448,20 @@ local function buildSettings(page, kit)
 	})
 	sec.reset:SetPoint("TOPLEFT", row, "BOTTOMLEFT", 0, -8)
 	sec.reset:SetScript("OnClick", function() Panel:ResetPosition(PANEL_KEY) end)
+	sec.test = kit.createButton(sec, "Test overlay", 100, 20, {
+		tooltip = { "Test overlay", ("Out of combat: shows one of your own buffs (Inner Fire, Fortitude...) in the client-drawn overlay for %d seconds, so you can see the styled live slot without a pull."):format(TEST_SECONDS) },
+	})
+	sec.test:SetPoint("LEFT", sec.reset, "RIGHT", 8, 0)
 	sec.note = kit.newText(sec, 11, "text.secondary")
-	sec.note:SetPoint("LEFT", sec.reset, "RIGHT", 10, 0)
+	sec.note:SetPoint("LEFT", sec.test, "RIGHT", 10, 0)
+	sec.note:SetPoint("RIGHT", sec, "RIGHT", 0, 0)
+	if sec.note.SetWordWrap then sec.note:SetWordWrap(false) end
+	sec.test:SetScript("OnClick", function()
+		local ok, msg = startOverlayTest()
+		sec.testMsg = ok and ("Showing %s for %d s"):format(msg, TEST_SECONDS) or msg
+		sec.testMsgAt = GetTime()
+		sec:Refresh(true, true)
+	end)
 
 	sec.Refresh = function(self, available, enabled)
 		local on = available and enabled
@@ -2147,8 +2469,10 @@ local function buildSettings(page, kit)
 		self.scale.value:SetText(("%d%%"):format(getScale()))
 		self.scale:SetAlpha(on and 1 or 0.6)
 		self.reset:SetAlpha(on and 1 or 0.6)
+		self.test:SetAlpha(on and 1 or 0.6)
 		local note = ""
 		if on and running and not known then note = "Prayer of Mending isn't known on this character." end
+		if self.testMsg and self.testMsgAt and GetTime() - self.testMsgAt < TEST_SECONDS + 1 then note = self.testMsg end
 		self.note:SetText(note)
 	end
 	return sec
@@ -2179,7 +2503,7 @@ PathPack:RegisterFeature(MODULE_ID, {
 			OnChange = function() render() end },
 	},
 	pageExtra = buildSettings,
-	info = "Out of combat the tracker reads the real holder, time and charges. In combat addons can't read other players' auras on this client, so it counts down on its own 30-second clock from your cast (dimmer, with \"~\") and tries to follow jumps live: when it can, it shows \"live\" with the time drawn by the game. With the live overlay on, the game itself draws your PoM (holder, time, charges, accent border) over the frame whenever it has it. After combat it re-reads the real aura.",
+	info = "Out of combat the tracker reads the real holder, time and charges. In combat addons can't read other players' auras on this client, so it counts down on its own 30-second clock from your cast (dimmer, with \"est.\") and tries to follow jumps live: when it can, it shows \"live\" with the time drawn by the game. With the live overlay on, the game itself draws your PoM (holder, time, charges, accent border) over the frame whenever it has it; Test overlay shows that look with one of your own buffs. After combat it re-reads the real aura.",
 	OnEnable = onEnable,
 	OnDisable = onDisable,
 	GetStatus = getStatus,
@@ -2200,4 +2524,5 @@ ns.PoMTracker = {
 	Diag = diag,
 	Live = live,
 	Overlay = overlay,
+	TestOverlay = function() return startOverlayTest() end, -- same as the settings button
 }

@@ -1,6 +1,27 @@
 -- Generated from CHANGELOG.md by scripts/build-changelogs.ps1 (or .sh). Do not edit by hand.
 local _, ns = ...
 ns.CHANGELOG = {
+	{ version = "0.7.3", date = nil, items = {
+		{ "p", 0, "The client-drawn overlay (tier 3b) works in combat on WoW Forever: when your Prayer of Mending jumps, the game finds it on the new holder and draws it. This release finishes its look and fixes tracker display bugs from the first dungeon test. The per-unit listener (tier 3a) is confirmed blocked in combat there, and stays off for the session after the first combat, as before." },
+		{ "h", 0, "Fixed" },
+		{ "b", 1, "The overlay showed only a bare icon, with a \"FontString:SetText(): Font not set\" error in the debug log. The button setup set its \"live\" text before that text had a font. The error stopped the setup right after the game had wired the icon, so the background, edges, name, timer and charges were never built." },
+		{ "b", 2, "Every overlay text now gets Expressway (with a safe fallback font) before any text is set." },
+		{ "b", 2, "The setup runs in independent steps: frame, background, icon, timer, name, charges and tag. Each is protected on its own and logged once if it fails, so a cosmetic failure never blocks the rest." },
+		{ "b", 1, "The overlay now looks like the tracker in its \"confirmed (live)\" state: same size and spot, opaque themed background and accent edges, the PoM icon, the holder's name (class-colored), the game's countdown on the icon and its duration bar, charges (when Show charges is on) and a \"live\" tag. A filled slot fully covers the tracker. With no slot shown, the normal tracker is what you see, so you never see just an icon." },
+		{ "b", 1, "The tracker could disappear in combat while the overlay kept drawing. A spell event in combat could make Prayer of Mending look unknown, which turned the tracker off. The overlay can't be hidden in combat, so it was left drawing on its own. \"Known\" now stays known until combat ends and is checked again then. If the tracker really stops in combat, the overlay is hidden as soon as combat ends." },
+		{ "b", 1, "The holder's name could show the full \"Name Surname\" (e.g. \"Undead Warriors\" for a tank whose raid frames say \"Undead\"). WoW Forever characters have surnames, and the cast reports the full name." },
+		{ "b", 2, "Out of combat, the cast's target is now matched to your group member (exact name, or first name followed by the surname) and shown with their own name, class-colored." },
+		{ "b", 2, "In combat that text is secret, so it's still shown exactly as the game sends it; it's never parsed. The overlay always uses the group member's own name." },
+		{ "b", 1, "The estimated countdown read like negative time (\"-12\"): Expressway draws the tilde marker like a minus. Estimated times now say \"12 est.\" (dimmer), and /pathpack status says \"(est.)\"." },
+		{ "h", 0, "Added" },
+		{ "b", 1, "Test overlay button on the PoM Tracker settings page (out of combat). For 15 seconds it adds one of your own buffs on yourself (Inner Fire, Power Word: Fortitude and the like, found with the normal out-of-combat aura read) to your overlay's spell list. You can check the styled slot without a pull. Then it goes back to Prayer of Mending only. It also ends as soon as combat starts. If you have no buff of your own on you, it says what to cast." },
+		{ "b", 1, "/pathpack status (overlay):" },
+		{ "b", 2, "the host frame (shown or hidden, size), containers shown, and slot buttons created and shown now;" },
+		{ "b", 2, "every setup step's ok and failed counts, with the last error;" },
+		{ "b", 2, "whether a test is running;" },
+		{ "b", 2, "where the last cast's holder name came from;" },
+		{ "b", 2, "how many \"not known\" answers in combat were set aside." },
+	} },
 	{ version = "0.7.2", date = nil, items = {
 		{ "h", 0, "Added" },
 		{ "b", 1, "Prayer of Mending: live tracking in combat (tier 3). Two experiments, both guarded so a client that blocks them falls back to the 0.7.1 behavior with no errors:" },

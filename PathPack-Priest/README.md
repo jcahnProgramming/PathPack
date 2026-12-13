@@ -29,15 +29,22 @@ How it knows:
   - **Live tracking**: each group member's aura events are watched separately, and whatever the game leaves
     readable is used to follow the PoM as it jumps. When that works, the tracker says "confirmed (live)", and
     the time and charges are drawn by the game itself.
-  - **Client-drawn overlay** (option "Client-drawn live overlay", on): a small row next to the tracker, drawn
-    by the game, that shows your PoM on whoever has it, with time and charges, even when addons can't read it.
+  - **Client-drawn overlay** (option "Client-drawn live overlay", on): drawn by the game exactly over the
+    tracker, in the tracker's own look (holder name, time, charges, accent border), whenever the game finds your
+    PoM on someone, even when addons can't read it. On WoW Forever this is the part that works in combat; the
+    live tracking above is blocked there. **Test overlay** on the settings page shows the same look with one of
+    your own buffs for 15 seconds, out of combat.
 
-  If the game blocks both, the tracker keeps counting on its own clock and shows it dimmer with a `~` before
-  the seconds. When the 30 seconds run out in combat without confirmation, it shows "PoM: last on <name> —
+  When the game draws nothing, the tracker keeps counting on its own clock and shows it dimmer, with "est."
+  after the seconds (e.g. "12 est."). When the 30 seconds run out in combat without confirmation, it shows "PoM: last on <name> —
   unconfirmed" in gray until your next cast or the rescan after combat.
 
 Options: Always show frame (off), Show charges (on), Client-drawn live overlay (on), Lock frame (on),
-Scale (50–200%), Reset position.
+Scale (50–200%), Reset position, Test overlay.
+
+The holder's name is the name your raid frames show. WoW Forever characters have surnames, and the cast
+reports the full "Name Surname"; out of combat it's matched to your group member and shown as their name.
+In combat the cast's target text is secret and is shown exactly as the game sends it (the full name).
 Unlock the frame to drag it. It stays visible while unlocked. `/pathpack status` shows which tracking tier is
 active right now and whether in-combat jump tracking works on your client.
 

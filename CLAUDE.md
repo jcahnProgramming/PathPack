@@ -37,8 +37,18 @@ error ("attempt to compare ... a secret value").
 ## WoW Forever specifics
 
 - WoW Forever has no realms: UI text says **"ruleset"**, never "realm".
-- Addon UI font is **Expressway** (via `PathPack.Theme:ApplyFont`). Expressway lacks some glyphs (e.g. `→`);
-  use `›`, `·`, `—`, `–`, which it has.
+- Addon UI font is **Expressway** (via `PathPack.Theme:ApplyFont`). Glyphs in any text drawn with it
+  (settings window, PathPack windows, What's New, the debug log, which also shows `/pathpack status` lines):
+  - **Safe** (used in-game): plain ASCII except `~`, plus `·` `—` `–` `›`.
+  - **Missing, never use:** `→` (renders as a box); `~` (renders like a minus: "~12" read as "-12", so
+    estimates say "est." instead).
+  - **Unverified, avoid; use the ASCII in brackets:** `←` `‹` (<), `…` (...), `•` `●` (*), `×` (x), `÷` (/),
+    `−` (-), `≥` (>=), `≤` (<=), `±` (+/-), `°` (deg), `Σ` (sum), `▯`, curly quotes `“ ” ‘ ’` (" ').
+  - Game-font text (GameTooltip lines, chat) isn't affected. What's New maps changelog glyphs through
+    `GLYPHS` in `PathPack/Features/WhatsNew.lua`; keep that table in step with this list.
+- Every FontString needs a font **before** its first `SetText` (else "FontString:SetText(): Font not set",
+  and in a client-called callback everything after it is lost). Set it with `Theme:ApplyFont` right
+  after `CreateFontString`.
 
 ## Versioning and changelogs
 
