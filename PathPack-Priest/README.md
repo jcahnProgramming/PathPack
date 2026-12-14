@@ -2,7 +2,7 @@
 
 > **PathPack - Priest** adds priest tools to the [PathPack](../README.md) pack: a Prayer of Mending tracker
 > that follows your PoM live in combat (with optional click-to-cast on the holder), priest buffs for the
-> group buff menu, and Dark Sacrifice Guard. It only switches on for priests. Install the whole pack from
+> group buff menu, Dark Sacrifice Guard and Shadow Word: Death Guard. It only switches on for priests. Install the whole pack from
 > the [main page](../README.md#install). This page is the full reference.
 
 Small quality-of-life fixes for priests on WoW Forever. Part of the PathPack family.
@@ -11,7 +11,7 @@ Small quality-of-life fixes for priests on WoW Forever. Part of the PathPack fam
 Each feature can be switched on or off there, and the change takes effect immediately.
 
 In the settings window, everything in this pack is under **Class → Priest**: PoM Tracker, Dark Sacrifice
-Guard, then the Priest buffs. Everything in this pack only works on priest characters. On other classes
+Guard, Shadow Word: Death Guard, then the Priest buffs. Everything in this pack only works on priest characters. On other classes
 the Priest group is greyed out as "Not available on this character" and nothing runs.
 
 ## Features
@@ -147,3 +147,33 @@ If the button doesn't gray out when it should, run `/pathpack status`. It shows 
 whether the game reports the spell as known, the tooltip text that was parsed, the drain amount, which
 bar types were found, which buttons hold the spell, how many overlays are shown, and the guard's state. The spell ID, tooltip and drain
 are also written once to the debug log after login (`/pathpack debug`).
+
+### Shadow Word: Death Guard (on by default; settings: Class → Priest)
+
+Shadow Word: Death is instant and hits hard, but if the target survives you take backlash damage. On
+WoW Forever that backlash is **30% of your maximum health**, however much the spell hit for: crits and
+spell power don't change it. Cast at low health, it can kill you.
+
+While your health is at or below the backlash (30% of max health, plus a tenth of a percent to be safe),
+every action button holding Shadow Word: Death, any rank, directly or through a macro, is grayed out. It
+returns to normal as soon as you're healed above that.
+
+- **Worst case.** The guard assumes the full backlash lands and nothing absorbs it. You can still survive
+  a cast while it's gray: the backlash only lands if the target is still alive a moment after the hit,
+  and Power Word: Shield absorbs it.
+- The rule is read from the spell's tooltip ("...backlash damage equal to 30% of your maximum health"),
+  so if Blizzard changes the number, the guard follows. If the tooltip ever goes back to "equal to the
+  damage dealt", the guard uses the top of the tooltip's damage range times 2 for a crit. The tooltip
+  doesn't include spell power, so that estimate could run low. If the tooltip can't be read, the guard
+  shows nothing and `/pathpack status` says why.
+- Works in combat. Your health stays hidden from addons; the game compares your health percentage with
+  the threshold and shows or hides the gray copy, exactly like Dark Sacrifice Guard.
+- Same bars, same look and same limits as Dark Sacrifice Guard (Blizzard, ElvUI with Masque,
+  Bartender4; new buttons placed in combat start working when combat ends). Visual only; it can't block
+  the cast.
+- Runs once you know the spell (level 32; ranks at 40, 48 and 56 are picked up automatically). Before
+  that it's greyed in the Priest list with "Learned at level 32".
+
+`/pathpack status` shows the ranks you know, the highest rank's tooltip, the parsed damage range and
+backlash rule, the worst case used and why no crit multiplier is needed, how health is compared, the bar
+types and buttons found, the overlays shown and the guard's state.

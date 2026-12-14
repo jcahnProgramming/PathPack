@@ -12,6 +12,8 @@ const RUNS = [
   ['mocks/pom.lua', 'scenarios/pom_lazy.lua', 'LOCKCHILDREN=1'],
   ['mocks/generic.lua', 'scenarios/gear_secrets.lua'],
   ['mocks/generic.lua', 'scenarios/soulstone_secrets.lua'],
+  ['mocks/guard.lua', 'scenarios/dsg_guard.lua'],
+  ['mocks/guard.lua', 'scenarios/swd_guard.lua'],
 ];
 
 const results = [];

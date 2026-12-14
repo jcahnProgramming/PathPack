@@ -41,6 +41,10 @@ node tools/globals.js ../PathPack-Priest/Features/PrayerOfMending.lua   # global
   (`ActionButtonUseKeyDown`, `RegisterForClicks`, `useOnKeyDown`), mouse routing by frame level,
   timers and tickers, slash commands, tooltips and a PathPack core stub.
 - `mocks/generic.lua`: a smaller client for the Gear and Soulstone Watch secret-guard scenarios.
+- `mocks/guard.lua`: `generic.lua` plus what the self-damage guards need: Blizzard action buttons and
+  LibActionButton registries, StatusBars the mocked client evaluates (`T.isGray(button)`), health as
+  secrets carrying a hidden value only the client reads, tooltips, a spellbook, and the
+  `C_CurveUtil` / `UnitHealthPercent` curve API (`T.removeCurveApi()` for older clients).
 - `scenarios/`: one file per area; each prints its steps and ends with `N passed, M failed`.
   - `pom_click.lua`: PoM click casting: bindings, z-order, both click directions, combat, refresh,
     `/pp pomclick debug`, settings rows, status.
@@ -48,6 +52,12 @@ node tools/globals.js ../PathPack-Priest/Features/PrayerOfMending.lua   # global
   - `pom_lazy.lua`: slot buttons the client creates late, in combat (`LOCKCHILDREN=1`: a locked slot
     also refuses new children).
   - `gear_secrets.lua`, `soulstone_secrets.lua`: secret stats and secret `UNIT_AURA` payloads.
+  - `dsg_guard.lua`: Dark Sacrifice Guard on the shared engine (gray-out, status and debug text).
+    `DSG_OLD=<file>` runs a standalone pre-0.9.0 `DarkSacrificeGuard.lua` instead, to diff the
+    `TRANSCRIPT` lines.
+  - `swd_guard.lua`: Shadow Word: Death Guard: tooltip parsing (percent, damage-based with crit),
+    the curve path with secret health, ranks, gating, re-parse throttling, the no-curve fallback, and
+    button sources shared with Dark Sacrifice Guard.
 
 ## Writing a scenario
 

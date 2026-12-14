@@ -3,6 +3,10 @@
 All notable changes to PathPack (core) are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.7.2]
+
+Bundles PathPack - Priest 0.9.0.
+
 ## [0.7.1]
 
 WowUp polish: PathPack now installs and updates in WowUp as a WoW Forever addon, and is set up to show correctly in WowUp's search (WowUp Hub). No in-game changes.

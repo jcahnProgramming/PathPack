@@ -1,6 +1,9 @@
 -- Generated from CHANGELOG.md by scripts/build-changelogs.ps1 (or .sh). Do not edit by hand.
 local _, ns = ...
 ns.CHANGELOG = {
+	{ version = "0.7.2", date = nil, items = {
+		{ "p", 0, "Bundles PathPack - Priest 0.9.0." },
+	} },
 	{ version = "0.7.1", date = nil, items = {
 		{ "p", 0, "WowUp polish: PathPack now installs and updates in WowUp as a WoW Forever addon, and is set up to show correctly in WowUp's search (WowUp Hub). No in-game changes." },
 		{ "h", 0, "Fixed" },

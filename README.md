@@ -44,6 +44,8 @@ Priest-only tools. On other classes this folder loads and does nothing.
   Inner Fire and Fear Ward, each with its own switch.
 - **Dark Sacrifice Guard** (Undead priests): greys out Dark Sacrifice on the default action bars while
   casting it would kill you. Visual only; it can't block the cast.
+- **Shadow Word: Death Guard**: greys out Shadow Word: Death on your action bars while its backlash (30%
+  of your max health if the target survives) could kill you. Visual only; it can't block the cast.
 
 ### PathPack - Gear
 

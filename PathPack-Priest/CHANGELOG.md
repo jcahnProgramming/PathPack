@@ -3,6 +3,25 @@
 All notable changes to PathPack - Priest are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.9.0]
+
+New: Shadow Word: Death Guard. Shadow Word: Death hurts you if the target survives, and that backlash can kill you. The guard grays out the spell on your action bars while it could.
+
+### Added
+- **Shadow Word: Death Guard** (on by default; settings: Class > Priest, right after Dark Sacrifice Guard). Every action button holding Shadow Word: Death (any rank, directly or through a macro) is grayed out while the backlash could kill you. It returns to normal as soon as you're healed above that.
+  - On WoW Forever the backlash is 30% of your maximum health, whatever the hit did. Crits and spell power don't change it. The guard reads this from the spell's tooltip, so a future change to the spell is picked up.
+  - Worst case: it assumes the full backlash lands with no shield to soak it, so it can gray out when you'd actually survive (the target dies first, or Power Word: Shield absorbs the hit). An info line on its settings page says so.
+  - Works in combat. Your health stays hidden from addons on WoW Forever, so the game itself compares it with the threshold.
+  - Blizzard bars, ElvUI (with Masque) and Bartender4, the same as Dark Sacrifice Guard. Visual only; it can't block the cast.
+  - Runs once you know the spell (level 32). Before that it's greyed in the Priest list with "Learned at level 32".
+- `/pathpack status` (Shadow Word: Death Guard): ranks known, the tooltip, the parsed damage and backlash rule, the worst case used and why no crit multiplier is needed, how health is compared, the buttons found per bar type, the overlay method and the guard's state.
+
+### Changed
+- Dark Sacrifice Guard now runs on the same shared engine as the new guard. It looks and behaves exactly as before, and your on/off setting carries over.
+
+### Fixed
+- A spell text update from the game carrying a hidden (secret) spell ID could cause a Lua error in Dark Sacrifice Guard. It's now ignored safely.
+
 ## [0.8.1]
 
 Clicking the PoM tracker now casts. In 0.8.0 a click did nothing at all: no cast, no error and no tooltip. Clicks are also no longer limited to Renew: left, middle and right click each cast their own spell and rank on whoever has your PoM.
