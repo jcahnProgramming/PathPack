@@ -10,6 +10,23 @@ PathPack is a family of World of Warcraft addons for WoW Forever. Each top-level
 | [PathPack-UI/](PathPack-UI/) | PathPack - UI | UI profiles: save and swap your whole UI setup (addon and Blizzard settings) across characters. Depends on PathPack. |
 | [PathPack-Gear/](PathPack-Gear/) | PathPack - Gear | Item tooltip upgrade % for your spec and play style, plus why. Works alone; uses PathPack's settings window, theme and debug log when PathPack is installed (`OptionalDeps`). |
 
+## Install
+
+All four addons come in one download. PathPack - Priest only turns on for priests; on other classes it
+loads and stays idle.
+
+- **WowUp** (also the CurseForge edition): **Get Addons > Install from URL**, paste
+  `https://github.com/jcahnProgramming/PathPack` and install. WowUp then shows updates for it like any
+  other addon (one update button for all four).
+- **Manual**: download `PathPack-vX.Y.Z.zip` from
+  [Releases](https://github.com/jcahnProgramming/PathPack/releases) and extract it into
+  `World of Warcraft\_forever_\Interface\AddOns`. You should end up with `AddOns\PathPack`,
+  `AddOns\PathPack-Priest`, `AddOns\PathPack-Gear` and `AddOns\PathPack-UI`. To update, delete those four
+  folders and extract the new zip.
+
+Don't use GitHub's green **Code > Download ZIP** button or a release's "Source code" files: those are the
+whole repository, not an installable addon.
+
 ## Repo layout
 
 ```
@@ -20,7 +37,12 @@ PathPack is a family of World of Warcraft addons for WoW Forever. Each top-level
   PathPack-Gear\         gear scoring addon
   scripts\
     link-addons.ps1      junctions every addon folder into the AddOns folder (local testing)
-    package-addons.sh    builds one release zip per addon (packaging)
+    package-release.ps1  builds the GitHub release zip (all addons in one zip) into .release\
+    package-addons.sh    builds one zip per addon with the BigWigs packager (CurseForge-style)
+    build-changelogs.*   turns each addon's CHANGELOG.md into its generated Changelog.lua
+  tests\                 offline checks: static Lua checks + mocked-client scenarios (never shipped)
+  .github\workflows\
+    release.yml          tag v* builds and publishes the GitHub release
   .gitignore
   README.md
 ```
@@ -54,6 +76,23 @@ became the unified debug log (`PathPack/Core/DebugLog.lua`), which ships in ever
 
 ## Packaging
 
+**GitHub releases** (what players install): one zip, `PathPack-<tag>.zip`, with every addon folder at its
+root, plus `release.json` for WowUp. Pushing a tag `v*` runs `.github/workflows/release.yml`, which builds
+it with `scripts/package-release.ps1` and publishes the release. To inspect the zip before tagging, build it
+locally (it packages the committed `HEAD`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1                # .release\PathPack-v<core>.zip
+powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Ref v0.7.0
+```
+
+Each addon folder is copied on its own, minus its `.pkgmeta` `ignore:` paths and the `.pkgmeta` itself,
+with a copy of `LICENSE`. The script applies `@project-version@` and `@debug@` markers as the BigWigs
+packager does. It fails on a broken `.toc` (missing file, wrong case, no `## Interface:`), a missing addon
+folder, CRLF files, or anything that must not ship (`tests`, `scripts`, `.github`, `.git`, `CLAUDE.md`,
+ignored dev folders). See CLAUDE.md, "Releasing", for the release steps.
+
+**Per-addon zips** (CurseForge-style):
 Each addon is packaged on its own, from its own `<Addon>/.pkgmeta` (`package-as: <Addon>`, ignoring
 `Tools` and `Dev`). The BigWigs packager (`release.sh`) expects the addon at the root of a git
 checkout, so `scripts/package-addons.sh` splits each addon folder's history out

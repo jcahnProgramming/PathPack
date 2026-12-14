@@ -67,5 +67,29 @@ error ("attempt to compare ... a secret value").
   `npm test` runs the static checks (Lua 5.1 parse, <= 200 top-level locals, <= 60 upvalues, LF) and
   every scenario against the mocked client. Run it after changing addon Lua; add or extend a scenario
   under `tests/scenarios/` for new behaviour, and register it in `tests/tools/run-all.js`.
-- `tests/` is not part of any addon and never ships: each addon's `.pkgmeta` ignores `tests`, and a
-  release workflow must package each addon folder on its own (as `scripts/package-addons.sh` does).
+- `tests/` is not part of any addon and never ships: each addon's `.pkgmeta` ignores `tests`, and the
+  release build (`scripts/package-release.ps1`) packages each addon folder on its own and fails if `tests`
+  would be in the zip.
+
+## Releasing
+
+Players install one GitHub release zip with all four addons (WowUp: Install from URL with the repo link).
+`.github/workflows/release.yml` builds and publishes it when a tag `v*` is pushed. The build is
+`scripts/package-release.ps1`, the same script that builds it locally.
+
+1. Bump each changed addon's `## Version:` and add its `CHANGELOG.md` entry (see Versioning above), then run
+   `powershell -ExecutionPolicy Bypass -File scripts\build-changelogs.ps1`.
+2. Commit and push. Optional before tagging: `powershell -ExecutionPolicy Bypass -File
+   scripts\package-release.ps1` and inspect `.release\` (it packages the committed `HEAD`, not edits), or
+   do a dry run (below).
+3. Tag `v<PathPack core version>` (the `## Version:` in `PathPack/PathPack.toc`) and push the tag, e.g.
+   `git tag v0.7.1` then `git push origin v0.7.1`. The workflow builds, checks and publishes
+   "PathPack v0.7.1".
+- **Every release needs a new tag that matches the core version.** A release with only sub-addon changes
+  still bumps the core's patch version, with a one-line core CHANGELOG entry such as
+  "Bundles PathPack-Priest 0.8.2.", so the tag stays unique and matches (the workflow warns on a mismatch).
+- A tag that already has a release fails the job. Never reuse or move a tag.
+- Dry run: Actions tab > Release > Run workflow. It builds and checks the zip and uploads it as a workflow
+  artifact, without publishing anything.
+- Never ship `tests/`, `scripts/`, `.github/`, `CLAUDE.md` or an addon's `.pkgmeta` ignore paths. The build
+  checks this and fails if any of them would be in the zip.
