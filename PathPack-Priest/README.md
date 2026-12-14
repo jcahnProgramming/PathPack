@@ -39,8 +39,45 @@ How it knows:
   after the seconds (e.g. "12 est."). When the 30 seconds run out in combat without confirmation, it shows "PoM: last on <name> —
   unconfirmed" in gray until your next cast or the rescan after combat.
 
-Options: Always show frame (off), Show charges (on), Client-drawn live overlay (on), Lock frame (on),
-Scale (50–200%), Reset position, Test overlay.
+Options: Always show frame (off), Show charges (on), Client-drawn live overlay (on), Lock frame (on), Scale
+(50–200%), Reset position, Test overlay, and click casting (below).
+
+#### Click casting (off by default)
+
+Turn on **Click to cast on the PoM holder** and click the tracker: each mouse button casts its own spell on
+whoever has your Prayer of Mending. The three rows sit right under the switch (greyed out while it's off):
+
+| Button | Default | Choices |
+|---|---|---|
+| Left click | Renew, highest known | **Spell**: None, or any spell you know that targets a friendly player (Renew, Lesser Heal, Heal, Greater Heal, Flash Heal, Power Word: Shield, Prayer of Mending, Dispel Magic, Abolish Disease, Cure Disease, Power Word: Fortitude, Divine Spirit, Shadow Protection, Fear Ward, and others found in your spellbook) |
+| Middle click | Flash Heal, highest known | **Rank**: "Highest known (auto)" or any rank you know, listed with its level |
+| Right click | Flash Heal Rank 1 | |
+
+Renew heals over time, so it heals the holder without using up a PoM charge. Direct heals do use one (the
+settings say so under rows set to a direct heal). Auto ranks move up as soon as you learn a new rank,
+without a `/reload`. 0.8.0's Click to Renew settings carry over: the switch, and a chosen Renew rank as the
+left click's rank.
+
+- **In combat** a click works on the game-drawn overlay (keep **Client-drawn live overlay** on). Every group
+  member's overlay slot gets its own click button before combat. The game shows only the slot of whoever has
+  your PoM, so the click follows the PoM as it jumps. Addons can't change a click's target in combat; this way
+  nothing needs changing. Every 5 seconds in combat the overlay also asks the game to redraw your PoM, in case
+  a jump was missed. If the game refuses, that stops for the session and `/pathpack status` says so.
+- **Out of combat** a click on the tracker casts on the holder confirmed by the aura scan.
+- **In combat with no overlay shown** (the tracker is estimating), a click does nothing, and the tooltip says
+  why. The tracker's own click is switched off when combat starts, so it never casts on someone who had the
+  PoM before the pull.
+- **Unlocked** (for moving): clicks never cast, so dragging works.
+- Changes (spells, ranks, on/off, lock) made in combat apply when combat ends.
+
+The tooltip lists each button ("Left: Renew (Rank 10) on Undead"), or says why clicks are unavailable.
+`/pathpack status` shows each button's spell and spell ID, the click buttons, the in-combat refresh, and how
+many "action blocked" events named PathPack - Priest (it should stay 0).
+
+**If a click does nothing:** type `/pp pomclick debug`, hover the tracker, click it once with each mouse
+button, then open `/pp debug` and copy the lines that start with "click debug" (plus `/pathpack status`).
+They show which frame was under the mouse and whether the click button saw the hover and the click. Type
+`/pp pomclick debug` again to turn it off. `/pp pomclick` on its own prints what each button casts.
 
 The holder's name is the name your raid frames show. WoW Forever characters have surnames, and the cast
 reports the full "Name Surname"; out of combat it's matched to your group member and shown as their name.

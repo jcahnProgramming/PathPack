@@ -1,0 +1,13 @@
+{
+  "name": "pathpack-tests",
+  "private": true,
+  "description": "Offline checks for the PathPack addons: static Lua checks and mocked-client scenarios with secret-value instrumentation",
+  "scripts": {
+    "test": "node tools/run-all.js",
+    "static": "node tools/static.js"
+  },
+  "devDependencies": {
+    "fengari": "^0.1.5",
+    "luaparse": "^0.3.1"
+  }
+}

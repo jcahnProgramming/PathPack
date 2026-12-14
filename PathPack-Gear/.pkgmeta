@@ -3,3 +3,4 @@ package-as: PathPack-Gear
 ignore:
   - Tools
   - Dev
+  - tests

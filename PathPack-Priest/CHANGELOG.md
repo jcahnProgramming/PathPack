@@ -3,6 +3,52 @@
 All notable changes to PathPack - Priest are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 Version 1.0.0 is reserved for the agreed 1.0 release; everything before it is pre-release.
 
+## [0.8.1]
+
+Clicking the PoM tracker now casts. In 0.8.0 a click did nothing at all: no cast, no error and no tooltip. Clicks are also no longer limited to Renew: left, middle and right click each cast their own spell and rank on whoever has your PoM.
+
+### Fixed
+- Clicking the PoM tracker did nothing (0.8.0). There were two causes:
+  - **The click never reached the click button.** The game-drawn overlay sits over the tracker, and its frames were layered above the tracker's click button. They swallowed the mouse, which is also why no click tooltip showed. The overlay's frames now ignore the mouse entirely. The click button sits above them, exactly over the tracker. It is still hidden as combat starts, so in combat the overlay slot of whoever has your PoM is the clickable frame.
+  - **The button listened for the wrong half of the click.** It was registered for the button release only, but by default the game casts from action buttons on the press (the "Cast action keybinds on key down" option). The press was ignored and the release never arrived. Click buttons now take both the press and the release and cast once, on the release, whatever that option says. Popular action bar addons set their buttons up the same way.
+
+### Added
+- **Three mouse buttons** (PoM Tracker settings, under the **Click to cast on the PoM holder** switch, off by default). Left, middle and right click each have a spell and a rank:
+  - Spell: None, or any spell you know that targets a friendly player: Renew, Lesser Heal, Heal, Greater Heal, Flash Heal, Power Word: Shield, Prayer of Mending, Dispel Magic, Abolish Disease, Cure Disease, Power Word: Fortitude, Divine Spirit, Shadow Protection and Fear Ward. Other such spells found in your spellbook are listed too.
+  - Rank: "Highest known (auto)" (moves up when you learn a rank, without a `/reload`) or any rank you know, with its level.
+  - Defaults: left Renew (highest), middle Flash Heal (highest), right Flash Heal Rank 1.
+  - Under a row set to a direct heal: "Direct heals pop a PoM charge on the holder."
+  - The rows are greyed out while the switch is off. Changes made in combat apply when combat ends.
+- The tooltip lists each button: "Left: Renew (Rank 10) on Undead", or why clicks are unavailable.
+- `/pp pomclick debug` (toggle, off by default) writes click diagnostics to the debug log (`/pp debug`):
+  - the frames under the mouse while it is over the tracker, and on every mouse press there;
+  - every hover, press, release and click our click buttons receive;
+  - each click button's settings and state.
+  - `/pp pomclick` without `debug` prints whether clicks are active and what each button casts.
+- In combat, every 5 seconds, the overlay asks the game to redraw your PoM, as a backup in case a jump was missed. If the game refuses or reports an error, this stops for the session and `/pathpack status` says so. Nothing extra runs out of combat.
+- `/pathpack status` (click casting): each mouse button's spell, rank and spell ID; the click diagnostics counts; the in-combat refresh (running, ticks, calls, or off and why).
+
+### Changed
+- Settings: **Click to cast Renew** and **Renew rank** are replaced by the switch and the three rows above. Your 0.8.0 choices carry over once: if Click to Renew was on, the switch is on, and a chosen Renew rank becomes the left click's rank.
+- The test harness (mocked client with secret-value checks) now lives in the repository under `tests/`. It isn't part of the addon download.
+
+## [0.8.0]
+
+Click the Prayer of Mending tracker to cast Renew on whoever has your PoM. Renew heals over time, so the holder gets healed without using up a PoM charge.
+
+### Added
+- **Click to cast Renew on the PoM holder** (PoM Tracker settings; off by default, because it changes what clicking the frame does). Left-click casts Renew on the current holder.
+  - **In combat**, a click works on the game-drawn overlay. Each group member's overlay slot carries its own click button, set up before combat. The game shows only the slot of whoever has your PoM, so a click always lands on the current holder, even right after a jump. Addons can't change a click's target in combat, so nothing is retargeted; the game decides which slot is shown.
+  - **Out of combat**, a click on the tracker casts on the holder confirmed by the aura scan.
+  - **In combat with no overlay showing** (estimated or unconfirmed), clicking does nothing. The tracker's own click is switched off as combat starts, so it can never cast on a holder from before the pull. The tooltip says why.
+  - **Unlocked frame**: clicks never cast, so you can drag it.
+  - The tooltip says what a click does: "Click: Renew (Rank 7) on <holder>", or why a click is unavailable.
+- **Renew rank** setting: "Highest known (auto)" (default) or any rank you know, listed with its level. Auto moves up when you learn a new rank, without a `/reload`. A change made in combat applies when combat ends.
+- `/pathpack status` (Click to Renew): on or off and why; the chosen rank and its spell ID; click buttons built, changes applied, rebuilds and anything queued until combat ends; what the tracker click is aimed at; and a count of "action blocked" events (`ADDON_ACTION_BLOCKED` / `ADDON_ACTION_FORBIDDEN`) that name PathPack - Priest. That count should stay at 0.
+
+### Changed
+- The Prayer of Mending file is restructured to stay under the game's limit of 200 local variables per file. 0.7.3 was exactly at the limit, and the new feature would have stopped the whole file from loading. No change in behavior.
+
 ## [0.7.3]
 
 The client-drawn overlay (tier 3b) works in combat on WoW Forever: when your Prayer of Mending jumps, the game finds it on the new holder and draws it. This release finishes its look and fixes tracker display bugs from the first dungeon test. The per-unit listener (tier 3a) is confirmed blocked in combat there, and stays off for the session after the first combat, as before.

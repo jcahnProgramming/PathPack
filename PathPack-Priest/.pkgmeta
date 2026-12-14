@@ -3,3 +3,4 @@ package-as: PathPack-Priest
 ignore:
   - Tools
   - Dev
+  - tests

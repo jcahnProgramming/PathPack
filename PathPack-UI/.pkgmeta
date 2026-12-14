@@ -3,3 +3,4 @@ package-as: PathPack-UI
 ignore:
   - Tools
   - Dev
+  - tests

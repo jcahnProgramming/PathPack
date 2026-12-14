@@ -29,10 +29,10 @@ error ("attempt to compare ... a secret value").
   oUF's `ShouldSkipAuraUpdate` returns early and its `auras` element isn't registered; the raid-frame HoT
   indicators there are `AuraContainer` frames (`ElvUI\Game\Shared\Modules\Auras\Containers.lua`,
   `UnitFrames\Elements\AuraWatch.lua`). Check which branch actually runs on Forever before copying an idea.
-- **Tests**: mocked secrets must fail on comparisons and truthiness tests too. Route `==`, `~=` and every
-  `if` / `while` / `and` / `or` / `not` through a check that errors on a secret operand (the luaparse
-  instrumentation + fengari harness from the 0.6.1 / 0.7.1 secret-guard round; see the memory note on Lua
-  testing). Reuse that harness; a plain metatable mock can't catch `secret == nil` or `if secret`.
+- **Tests**: mocked secrets must fail on comparisons and truthiness tests too. The harness in `tests/`
+  does this (luaparse instrumentation routes `==`, `~=` and every `if` / `while` / `and` / `or` / `not`
+  through a check that errors on a secret operand; fengari runs it). Reuse it; a plain metatable mock
+  can't catch `secret == nil` or `if secret`.
 
 ## WoW Forever specifics
 
@@ -60,3 +60,12 @@ error ("attempt to compare ... a secret value").
   `powershell -ExecutionPolicy Bypass -File scripts\build-changelogs.ps1` (or `bash scripts/build-changelogs.sh`).
   Never edit `Changelog.lua` by hand.
 - Don't commit or push; the user handles git.
+
+## Tests
+
+- `tests/` holds the offline checks (see `tests/README.md`): `cd tests && npm install` once, then
+  `npm test` runs the static checks (Lua 5.1 parse, <= 200 top-level locals, <= 60 upvalues, LF) and
+  every scenario against the mocked client. Run it after changing addon Lua; add or extend a scenario
+  under `tests/scenarios/` for new behaviour, and register it in `tests/tools/run-all.js`.
+- `tests/` is not part of any addon and never ships: each addon's `.pkgmeta` ignores `tests`, and a
+  release workflow must package each addon folder on its own (as `scripts/package-addons.sh` does).
