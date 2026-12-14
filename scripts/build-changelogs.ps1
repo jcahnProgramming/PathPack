@@ -88,9 +88,10 @@ function Convert-Changelog([string]$mdPath) {
 
 $count = 0
 foreach ($dir in Get-ChildItem -Path $repo -Directory | Sort-Object Name) {
-	$toc = Join-Path $dir.FullName ($dir.Name + '.toc')
+	# An addon folder: <Addon>.toc or <Addon>_Forever.toc.
+	$isAddon = (Test-Path (Join-Path $dir.FullName ($dir.Name + '.toc'))) -or (Test-Path (Join-Path $dir.FullName ($dir.Name + '_Forever.toc')))
 	$md = Join-Path $dir.FullName 'CHANGELOG.md'
-	if (-not (Test-Path $toc) -or -not (Test-Path $md)) { continue }
+	if (-not $isAddon -or -not (Test-Path $md)) { continue }
 	$out = Join-Path $dir.FullName 'Changelog.lua'
 	[System.IO.File]::WriteAllText($out, (Convert-Changelog $md), $utf8)
 	Write-Host ("{0}/Changelog.lua" -f $dir.Name)

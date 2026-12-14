@@ -1,5 +1,9 @@
 # PathPack
 
+> **PathPack** is the core of the [PathPack](../README.md) addon pack for WoW Forever: the settings window,
+> themes and minimap button, plus Time To Level, Group Buffs and Soulstone Watch for every character.
+> Install the whole pack from the [main page](../README.md#install). This page is the full reference.
+
 PathPack is the shared core for a family of small quality-of-life addons for WoW Forever.
 It provides the settings window, saved settings and the feature switches that the class packs use,
 plus a few **General** features that work on every character.
@@ -695,7 +699,7 @@ safe built-in font if the token is missing or `SetFont` fails. For template font
 
 ## General features in this addon
 
-General features live in `PathPack/Features/`, one file per feature, listed in `PathPack.toc` after
+General features live in `PathPack/Features/`, one file per feature, listed in `PathPack_Forever.toc` (and the identical `PathPack.toc`) after
 the Core files. They register with the core's own module:
 `PathPack:RegisterFeature("General", { ... })`. Window state (position, lock, tooltips) is stored in
 `PathPackCharDB.frames[key]` (`settings`, `timeToLevel`, `ttlHistory`, `groupBuffsMenu`,

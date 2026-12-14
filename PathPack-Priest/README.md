@@ -1,5 +1,10 @@
 # PathPack - Priest
 
+> **PathPack - Priest** adds priest tools to the [PathPack](../README.md) pack: a Prayer of Mending tracker
+> that follows your PoM live in combat (with optional click-to-cast on the holder), priest buffs for the
+> group buff menu, and Dark Sacrifice Guard. It only switches on for priests. Install the whole pack from
+> the [main page](../README.md#install). This page is the full reference.
+
 Small quality-of-life fixes for priests on WoW Forever. Part of the PathPack family.
 
 **Requires [PathPack](../PathPack/README.md).** Install both. Open the settings with `/pathpack` (or `/pp`).

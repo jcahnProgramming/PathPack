@@ -2,7 +2,7 @@
 # release, so WowUp can install and update from the repo URL ("Install from URL").
 #
 # - Push a tag v* (e.g. v0.7.0): build, check, and publish release "PathPack <tag>" with
-#   PathPack-<tag>.zip and release.json attached.
+#   PathPack-<tag>-forever.zip and release.json attached.
 # - Run manually (Actions tab -> Release -> Run workflow): a dry run. Same build and checks, the
 #   zip, release.json and release notes uploaded as a workflow artifact; no release, no tag.
 #
@@ -64,6 +64,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.build.outputs.tag }}
+          ZIP: ${{ steps.build.outputs.zipname }}
           OUT: ${{ runner.temp }}/release
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -71,7 +72,7 @@ jobs:
             exit 1
           fi
           gh release create "$TAG" \
-            "$OUT/PathPack-$TAG.zip" \
+            "$OUT/$ZIP" \
             "$OUT/release.json" \
             --verify-tag \
             --title "PathPack $TAG" \

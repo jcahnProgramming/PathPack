@@ -1,5 +1,9 @@
 # PathPack - UI
 
+> **PathPack - UI** saves your whole UI setup as named profiles shared across your characters. It's part
+> of the [PathPack](../README.md) pack. This version saves profiles; applying them comes next. Install the
+> whole pack from the [main page](../README.md#install). This page is the full reference.
+
 PathPack - UI is the source of truth for your UI setup on WoW Forever. It saves your whole UI (every
 addon's settings, plus Blizzard's Edit Mode layouts, CVars, keybinds and which addons are enabled) as
 a named profile stored account-wide. You can then swap any character to any profile with a reload,
@@ -80,8 +84,8 @@ tiny loader addon with no dependencies that sorts first (`!PathPackUI-Loader`).
 
 This addon lives in the PathPack monorepo (`PathPack-UI/` in the repo). The repo's
 `scripts\link-addons.ps1` junctions it into the WoW Forever AddOns folder together with the other
-addons; see [Local testing](../README.md#local-testing) in the repo README. Release zips are built
-from this folder's `.pkgmeta`; see [Packaging](../README.md#packaging).
+addons; see [Local testing](../CONTRIBUTING.md#local-testing) in CONTRIBUTING.md. Release zips are built
+from this folder's `.pkgmeta`; see [Packaging](../CONTRIBUTING.md#packaging-and-releases).
 
 ## Roadmap
 

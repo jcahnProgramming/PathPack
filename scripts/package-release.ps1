@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-  Builds the PathPack release: one zip with every addon folder at its root, plus release.json (for
-  WowUp) and release-notes.md (the GitHub release body). The release workflow
+  Builds the PathPack release: one zip (PathPack-<tag>-forever.zip) with every addon folder at its
+  root, plus release.json (for WowUp, flavor "forever") and release-notes.md (the GitHub release body). The release workflow
   (.github/workflows/release.yml) runs this same script, so a local build is the release.
 
 .DESCRIPTION
@@ -13,10 +13,12 @@
   - Packager markers are applied as the BigWigs packager would: @project-version@ (the addon's own
     toc version) and @debug@ blocks (#@debug@ toc lines commented out, --@debug@ Lua blocks turned
     into block comments). Any other packager token fails the build.
-  - Checks (the build fails with a clear message): every .toc has Interface/Title/Version lines and
+  - Checks (the build fails with a clear message): every addon has <Addon>_Forever.toc, identical to
+    its plain <Addon>.toc if that exists; every .toc has Interface/Title/Version lines and
     every file it lists (and every file those .xml files include) exists, with exact case; the zip
     has PathPack, PathPack-Priest, PathPack-Gear and PathPack-UI at its root and nothing else; no
-    .git, tests, scripts, .github, node_modules, CLAUDE.md, .pkgmeta or ignored dev folder is inside.
+    .git, tests, scripts, .github, .previews, node_modules, CLAUDE.md, .pkgmeta or ignored dev
+    folder is inside.
   - Warns (doesn't fail) when the tag isn't "v" + the PathPack core version.
 
 .PARAMETER Tag
@@ -25,16 +27,21 @@
   Commit, branch or tag to package. Default: HEAD.
 .PARAMETER OutDir
   Output folder. Default: <repo>\.release (git-ignored).
+.PARAMETER WorkingTree
+  Package the working tree (uncommitted and untracked files included, .gitignore'd ones not) instead
+  of a commit, to check a release before committing. Never publish such a build.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
   powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Tag v0.7.0 -Ref v0.7.0
+  powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1 -WorkingTree
 #>
 [CmdletBinding()]
 param(
 	[string]$Tag = "",
 	[string]$Ref = "HEAD",
-	[string]$OutDir = ""
+	[string]$OutDir = "",
+	[switch]$WorkingTree
 )
 
 $ErrorActionPreference = "Stop"
@@ -51,13 +58,18 @@ $RequiredAddons = @("PathPack", "PathPack-Priest", "PathPack-Gear", "PathPack-UI
 # Release notes order: the core first, then the packs.
 $NotesOrder = @("PathPack", "PathPack-Priest", "PathPack-Gear", "PathPack-UI")
 # Path segments that must never appear anywhere in the zip.
-$NeverShip = @(".git", ".github", ".gitignore", ".gitattributes", "tests", "scripts", "node_modules", "CLAUDE.md", ".pkgmeta", ".release")
-# WowUp reads release.json and installs the zip for the flavor that matches the game client it
-# manages. How a WowUp install classifies WoW Forever (its own "_forever_" folder) isn't documented,
-# so every flavor name the BigWigs packager writes is listed: whichever one WowUp uses for Forever
-# matches. The interface number is Forever's (16001), the same as every .toc here.
-$Flavors = @("mainline", "classic", "bcc", "wrath", "cata", "mists")
+$NeverShip = @(".git", ".github", ".gitignore", ".gitattributes", ".previews", "tests", "scripts", "node_modules", "CLAUDE.md", "CONTRIBUTING.md", "docs", ".pkgmeta", ".release")
+# WowUp reads release.json and installs the zip listed for its client's flavor. WowUp's GitHub
+# provider (getMetadataTargetFlavor) maps its Forever client to "forever", the flavor the BigWigs
+# packager writes for interface 16xxx (game_flavor: forever, alias camelot). Without a match WowUp
+# falls back to asset names, where a Forever client only takes a zip ending in -forever.zip or
+# -camelot.zip: hence the zip name's "-forever" suffix too. 16001 is Forever's interface number.
+$Flavors = @("forever")
 $Interface = 16001
+# Every addon ships <Addon>_Forever.toc (WoW Forever loads it first; WowUp's Hub reads the _Forever
+# suffix) and an identical plain <Addon>.toc as a fallback, the layout of Questie, AtlasLootClassic and
+# LootReserve on Forever. The build fails if the two differ.
+$TocSuffix = "_Forever"
 
 $InActions = ($env:GITHUB_ACTIONS -eq "true")
 $Utf8 = New-Object System.Text.UTF8Encoding $false
@@ -122,10 +134,29 @@ function Get-TocField([string]$text, [string]$field) {
 $repo = (Invoke-Git rev-parse --show-toplevel | Select-Object -First 1).Trim()
 Set-Location -LiteralPath $repo
 if (-not $OutDir) { $OutDir = Join-Path $repo ".release" }
-$commit = (Invoke-Git rev-parse --verify "$Ref^{commit}" | Select-Object -First 1).Trim()
+if ($WorkingTree) {
+	# Snapshot of the working tree (tracked + untracked, minus .gitignore'd files) as a temporary commit
+	# object, built through a separate index file: your index, branch and stash are not touched. Files
+	# are taken as committing them would store them (LF here). For checking a release before you commit.
+	$tmpIndex = Join-Path ([System.IO.Path]::GetTempPath()) ("pathpack-index-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+	$oldIndex = $env:GIT_INDEX_FILE
+	try {
+		$env:GIT_INDEX_FILE = $tmpIndex
+		Invoke-Git read-tree HEAD | Out-Null
+		Invoke-Git add -A | Out-Null
+		$tree = (Invoke-Git write-tree | Select-Object -First 1).Trim()
+	} finally {
+		$env:GIT_INDEX_FILE = $oldIndex
+		if (Test-Path -LiteralPath $tmpIndex) { Remove-Item -LiteralPath $tmpIndex -Force }
+	}
+	$commit = (Invoke-Git -c user.name=package-release -c user.email=package-release@localhost commit-tree $tree -p HEAD -m "working tree snapshot" | Select-Object -First 1).Trim()
+	Write-Warn "Packaging the working tree (uncommitted changes included), not a commit: for checking only, never for a release."
+} else {
+	$commit = (Invoke-Git rev-parse --verify "$Ref^{commit}" | Select-Object -First 1).Trim()
+}
 $commitTime = [DateTimeOffset]::Parse((Invoke-Git log -1 --format=%cI $commit | Select-Object -First 1).Trim())
 
-if ($Ref -eq "HEAD") {
+if ($Ref -eq "HEAD" -and -not $WorkingTree) {
 	$dirty = Invoke-Git status --porcelain --untracked-files=no
 	if ($dirty) { Write-Warn "Uncommitted changes are not packaged: this builds the committed HEAD ($($commit.Substring(0, 7)))." }
 }
@@ -168,9 +199,13 @@ try {
 			$copied++
 		}
 		if (Test-Path -LiteralPath $licenseSrc) { Copy-Item -LiteralPath $licenseSrc -Destination (Join-Path $dest "LICENSE") }
-		$tocPath = Join-Path $dest "$name.toc"
+		$tocPath = Join-Path $dest "$name$TocSuffix.toc"
+		$plainToc = Join-Path $dest "$name.toc"
 		if (-not (Test-Path -LiteralPath $tocPath)) {
+			Add-Problem "$name/$name$TocSuffix.toc is missing: every addon ships a $TocSuffix.toc (WoW Forever, WowUp Hub)."
 			$tocPath = (Get-ChildItem -LiteralPath $dest -File -Filter "*.toc" | Select-Object -First 1).FullName
+		} elseif ((Test-Path -LiteralPath $plainToc) -and ((Read-Text $plainToc) -cne (Read-Text $tocPath))) {
+			Add-Problem "$name/$name.toc and $name/$name$TocSuffix.toc differ: keep them identical (edit both, or copy $name$TocSuffix.toc over $name.toc)."
 		}
 		$version = Get-TocField (Read-Text $tocPath) "Version"
 		$info[$name] = @{ Dir = $dest; Toc = $tocPath; Version = $version; Ignore = $ignore; Source = $dir.FullName }
@@ -260,10 +295,10 @@ try {
 		}
 	}
 
-	foreach ($name in $info.Keys) {
-		$a = $info[$name]
-		$tocRel = Get-RelPath $stage $a.Toc
-		$toc = Read-Text $a.Toc
+	foreach ($tocFile in Get-ChildItem -LiteralPath $stage -Recurse -File -Filter "*.toc" | Where-Object { $info.ContainsKey($_.Directory.Name) -and $_.Directory.Parent.FullName -eq (Get-Item -LiteralPath $stage).FullName }) {
+		$name = $tocFile.Directory.Name
+		$tocRel = Get-RelPath $stage $tocFile.FullName
+		$toc = Read-Text $tocFile.FullName
 		$iface = Get-TocField $toc "Interface"
 		if (-not $iface -or $iface -notmatch '^\d+(\s*,\s*\d+)*$') { Add-Problem "$tocRel has no valid '## Interface:' line." }
 		foreach ($field in "Title", "Version") {
@@ -312,7 +347,7 @@ try {
 	# Zip (forward-slash entry names, folder entries, commit time on every entry, stable order)
 	# -----------------------------------------------------------------------------------------
 	New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-	$zipName = "PathPack-$Tag.zip"
+	$zipName = "PathPack-$Tag-forever.zip"
 	$zipPath = Join-Path $OutDir $zipName
 	if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 	$fs = [System.IO.File]::Open($zipPath, [System.IO.FileMode]::CreateNew)
@@ -409,6 +444,7 @@ $meta
 	if ($InActions -and $env:GITHUB_OUTPUT) {
 		Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "tag=$Tag" -Encoding utf8
 		Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "zip=$zipPath" -Encoding utf8
+		Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "zipname=$zipName" -Encoding utf8
 	}
 } finally {
 	if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }

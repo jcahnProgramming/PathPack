@@ -1,145 +1,118 @@
-# PathPack (monorepo)
+# PathPack
 
-PathPack is a family of World of Warcraft addons for WoW Forever. Each top-level folder that contains a
-`.toc` is its own addon and its own CurseForge project:
+**Small, focused quality-of-life addons for WoW Forever: a Prayer of Mending tracker that follows every bounce, group buff timers, a time-to-level clock and more, in one download.**
 
-| Folder | Addon | Role |
-| --- | --- | --- |
-| [PathPack/](PathPack/) | PathPack | Shared core: public API, feature registry, saved settings, settings window, theme presets, minimap button, slash commands, unified debug log. No class-specific code. Embeds LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0 and LibSharedMedia-3.0 in `PathPack/Libs` (see [Libs/LICENSES.md](PathPack/Libs/LICENSES.md)). |
-| [PathPack-Priest/](PathPack-Priest/) | PathPack - Priest | Priest class pack. Depends on PathPack. |
-| [PathPack-UI/](PathPack-UI/) | PathPack - UI | UI profiles: save and swap your whole UI setup (addon and Blizzard settings) across characters. Depends on PathPack. |
-| [PathPack-Gear/](PathPack-Gear/) | PathPack - Gear | Item tooltip upgrade % for your spec and play style, plus why. Works alone; uses PathPack's settings window, theme and debug log when PathPack is installed (`OptionalDeps`). |
+[![Latest release](https://img.shields.io/github/v/release/jcahnProgramming/PathPack?label=release)](https://github.com/jcahnProgramming/PathPack/releases/latest)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+[![WoW Forever](https://img.shields.io/badge/WoW-Forever-1f6feb)](#install)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-pathplays-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/pathplays)
+
+<!-- TODO: hero screenshot. Add .previews/01-pom-tracker-overlay.png (see .previews/README.md), then
+     remove this comment's first and last lines so the image below shows:
+![The Prayer of Mending tracker in combat with the live overlay](.previews/01-pom-tracker-overlay.png)
+-->
+
+## What's in the pack
+
+One download, four addons. Each feature has its own switch in the settings window (`/pathpack` or `/pp`).
+
+### PathPack (core)
+
+The settings window and the features every character gets.
+
+- **Time To Level**: a small clock showing how long until your next level, smoothed so one big turn-in
+  doesn't make it jump. Click it for a leveling history window.
+- **Group Buffs**: a menu showing who's missing your buffs (click an icon to cast it on them), and a timer
+  grid with each buff's time left on everyone (green, yellow, red).
+- **Soulstone Watch**: an icon with the time left while a Soulstone is on you, and a heads-up when it drops.
+- **Themes and windows**: five color presets (Dark, Alliance, Horde, Light, Class) for every PathPack
+  window, a minimap button, and one page to show, lock and reset every window.
+- **What's New** after each update, and an **About** page with versions, links and credits.
+
+### PathPack - Priest
+
+Priest-only tools. On other classes this folder loads and does nothing.
+
+- **Prayer of Mending Tracker**: who has your PoM, the time left on the current jump and the charges left.
+  - **Live in combat**: the game itself draws your PoM over the tracker (holder, time, charges) and keeps
+    following it as it bounces, even while addons can't read auras. When it can't, the tracker keeps
+    counting on its own clock and says "est.".
+  - **Click to cast** (off by default): left, middle and right click each cast their own spell and rank on
+    whoever has your PoM. Defaults: Renew, Flash Heal, Flash Heal (Rank 1). Pick any friendly spell you
+    know, with "Highest known" or a fixed rank.
+- **Priest buffs** in the Group Buffs menu and timers: Fortitude, Divine Spirit, Shadow Protection,
+  Inner Fire and Fear Ward, each with its own switch.
+- **Dark Sacrifice Guard** (Undead priests): greys out Dark Sacrifice on the default action bars while
+  casting it would kill you. Visual only; it can't block the cast.
+
+### PathPack - Gear
+
+- Every item tooltip gets a line with the % upgrade the item is for your character, and why
+  (for example "+18 Healing: your main stat"), compared with what you're wearing.
+- Works on bags, bank, loot, vendors, the auction house, quest rewards and chat links.
+- Pick a preset for your spec and play style with `/ppgear`.
+- **Work in progress:** every stat weight, cap and breakpoint is still a placeholder. Treat the numbers as
+  rough until researched presets arrive (Priest first).
+
+### PathPack - UI
+
+- Save your whole UI setup (every addon's settings) as a named profile, shared across your characters.
+  `/ppui` opens it.
+- Rename, re-capture, delete and inspect profiles, and choose which addons go into them.
+- **Work in progress:** this version saves profiles. Applying a profile to a character (with a backup and
+  undo) is the next step and isn't in yet.
 
 ## Install
 
-All four addons come in one download. PathPack - Priest only turns on for priests; on other classes it
-loads and stays idle.
+PathPack - Priest only switches on for priests. On other classes it stays idle, so there's no need to
+remove it.
 
-- **WowUp** (also the CurseForge edition): **Get Addons > Install from URL**, paste
-  `https://github.com/jcahnProgramming/PathPack` and install. WowUp then shows updates for it like any
-  other addon (one update button for all four).
-- **Manual**: download `PathPack-vX.Y.Z.zip` from
-  [Releases](https://github.com/jcahnProgramming/PathPack/releases) and extract it into
-  `World of Warcraft\_forever_\Interface\AddOns`. You should end up with `AddOns\PathPack`,
-  `AddOns\PathPack-Priest`, `AddOns\PathPack-Gear` and `AddOns\PathPack-UI`. To update, delete those four
-  folders and extract the new zip.
+- **WowUp** (including the CurseForge edition): **Get Addons > Install from URL**, paste
+  `https://github.com/jcahnProgramming/PathPack` and install. Updates then show up like any other addon,
+  one update for all four. Once WowUp's Hub lists PathPack, searching "PathPack" in Get Addons finds it too.
+- **Manual**: download `PathPack-vX.Y.Z-forever.zip` from
+  [Releases](https://github.com/jcahnProgramming/PathPack/releases/latest) and extract it into your
+  `World of Warcraft\_forever_\Interface\AddOns` folder. You should see `PathPack`, `PathPack-Priest`,
+  `PathPack-Gear` and `PathPack-UI` folders there. To update, delete those four folders and extract the
+  new zip.
 
 Don't use GitHub's green **Code > Download ZIP** button or a release's "Source code" files: those are the
-whole repository, not an installable addon.
+developer files, not the addon.
 
-## Repo layout
+## Getting started
 
-```
-<repo>\
-  PathPack\              core addon
-  PathPack-Priest\       Priest class pack
-  PathPack-UI\           UI profiles addon
-  PathPack-Gear\         gear scoring addon
-  scripts\
-    link-addons.ps1      junctions every addon folder into the AddOns folder (local testing)
-    package-release.ps1  builds the GitHub release zip (all addons in one zip) into .release\
-    package-addons.sh    builds one zip per addon with the BigWigs packager (CurseForge-style)
-    build-changelogs.*   turns each addon's CHANGELOG.md into its generated Changelog.lua
-  tests\                 offline checks: static Lua checks + mocked-client scenarios (never shipped)
-  .github\workflows\
-    release.yml          tag v* builds and publishes the GitHub release
-  .gitignore
-  README.md
-```
+- `/pp` opens the settings window (or click the round **PP** minimap button). If another addon already
+  uses `/pp`, type `/pathpack`.
+- `/pp changelog` shows what changed in the latest updates.
+- `/pp about` shows your installed PathPack addons, links and credits.
+- `/pp status` prints what every feature is doing, for bug reports.
+- **Moving frames**: unlock a frame, drag it, then lock it again. Every window has a **Lock** switch on
+  the **Windows** page of the settings; the PoM tracker also has **Lock frame** on its own page. Unlocked
+  frames stay visible so you can place them.
 
-Each addon folder has its own `README.md`, `CHANGELOG.md`, `.toc` and `.pkgmeta`, and its own version
-(the `## Version:` line in its `.toc`). PathPack - UI and PathPack - Gear started as separate repos and
-were imported with their full history, so `git log -- PathPack-UI` shows their whole past.
+## Reporting bugs
 
-Players install **PathPack** plus only the packs they need. Each class pack declares
-`## RequiredDeps: PathPack`, registers a module with `PathPack:RegisterModule`, and adds its fixes with
-`PathPack:RegisterFeature` (with an optional `category`/`group` that places it under General, Race or
-Class in the settings window). The core owns all saved state (`PathPackCharDB` per character,
-`PathPackDB` account-wide); the UI and Gear addons keep their own SavedVariables. See
-[PathPack/README.md](PathPack/README.md#building-a-class-pack) for the class pack API.
+Open an [issue](https://github.com/jcahnProgramming/PathPack/issues) and include:
 
-New class packs go in new top-level folders named `PathPack-{Class}`.
+1. What you did and what happened.
+2. The output of `/pp status` (copy it from the debug log: `/pp debug`, then Select all and Ctrl+C).
+3. Anything from the debug log (`/pp debug`) around the time it happened, and any Lua error text.
 
-## Dev-only code (`@debug@` markers)
+## Support
 
-Some code can exist only in dev builds (running straight from this repo) and is stripped by the
-CurseForge / BigWigs packager in release builds. Nothing uses the markers right now: the dev log
-became the unified debug log (`PathPack/Core/DebugLog.lua`), which ships in every build.
+PathPack is free. If it makes your raids a little smoother and you'd like to say thanks,
+[buy me a coffee](https://buymeacoffee.com/pathplays).
 
-- In a `.toc`, files listed between `#@debug@` and `#@end-debug@` lines are commented out in
-  releases. In dev, those marker lines are ordinary toc comments, so the files load.
-- In Lua, code between `--@debug@` and `--@end-debug@` is turned into a block comment in releases
-  (`--[===[@debug@ ... --@end-debug@]===]`). Don't put `]===]` inside such a block.
-- Dev-only files go in a `Dev/` folder inside the addon (listed between the markers in the `.toc`).
-  Each addon's `.pkgmeta` leaves its `Dev/` and `Tools/` folders out of release zips. The addon must
-  work without them.
+## License & credits
 
-## Packaging
+- PathPack is licensed under the [GPL-3.0](LICENSE).
+- It bundles LibStub, CallbackHandler-1.0, LibDataBroker-1.1, LibDBIcon-1.0 and LibSharedMedia-3.0,
+  each under its own license: see [PathPack/Libs/LICENSES.md](PathPack/Libs/LICENSES.md).
+- Built by Path · MeowNetStudios.
 
-**GitHub releases** (what players install): one zip, `PathPack-<tag>.zip`, with every addon folder at its
-root, plus `release.json` for WowUp. Pushing a tag `v*` runs `.github/workflows/release.yml`, which builds
-it with `scripts/package-release.ps1` and publishes the release. To inspect the zip before tagging, build it
-locally (it packages the committed `HEAD`):
+---
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1                # .release\PathPack-v<core>.zip
-powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Ref v0.7.0
-```
-
-Each addon folder is copied on its own, minus its `.pkgmeta` `ignore:` paths and the `.pkgmeta` itself,
-with a copy of `LICENSE`. The script applies `@project-version@` and `@debug@` markers as the BigWigs
-packager does. It fails on a broken `.toc` (missing file, wrong case, no `## Interface:`), a missing addon
-folder, CRLF files, or anything that must not ship (`tests`, `scripts`, `.github`, `.git`, `CLAUDE.md`,
-ignored dev folders). See CLAUDE.md, "Releasing", for the release steps.
-
-**Per-addon zips** (CurseForge-style):
-Each addon is packaged on its own, from its own `<Addon>/.pkgmeta` (`package-as: <Addon>`, ignoring
-`Tools` and `Dev`). The BigWigs packager (`release.sh`) expects the addon at the root of a git
-checkout, so `scripts/package-addons.sh` splits each addon folder's history out
-(`git subtree split`), checks it out into a temporary repo and runs `release.sh -d` (no upload) there.
-Run it from Git Bash:
-
-```bash
-scripts/package-addons.sh /path/to/release.sh              # every addon
-scripts/package-addons.sh /path/to/release.sh PathPack-UI  # just one
-```
-
-It packages the committed `HEAD`, not uncommitted edits. Zips land in `.release/` (git-ignored).
-
-## Local testing
-
-The addon folders are linked into the WoW Forever AddOns folder with **directory junctions**, so edits in
-this repo are live in-game after `/reload`:
-
-```
-C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack         -> <repo>\PathPack
-C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack-Priest  -> <repo>\PathPack-Priest
-C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack-UI      -> <repo>\PathPack-UI
-C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack-Gear    -> <repo>\PathPack-Gear
-```
-
-To create or refresh the links, run:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File <repo>\scripts\link-addons.ps1
-```
-
-The script links every top-level folder that contains a `.toc` file, so new addons and class packs are
-picked up automatically. It's safe to re-run:
-
-- Existing junctions that already point at the right folder are left alone.
-- An existing real folder, or a junction pointing elsewhere, is reported and never deleted or overwritten.
-  Remove a stale junction yourself first (see below), then re-run.
-- If Windows denies access, it prints the exact command to run in an elevated (Run as Administrator) PowerShell.
-
-Use `-AddOnsPath <path>` to target a different AddOns folder.
-
-To link one addon by hand:
-
-```powershell
-New-Item -ItemType Junction -Path "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\PathPack" -Target "<repo>\PathPack"
-```
-
-To remove a junction, remove only the link with `cmd /c rmdir "<link path>"` (no `/s`). That deletes
-the junction and never touches the folder it points to. Avoid `Remove-Item` on junctions: with
-`-Recurse`, or on older PowerShell versions, it can delete the target's contents.
+Developers: repo layout, local testing, tests, changelogs, packaging and releases are in
+[CONTRIBUTING.md](CONTRIBUTING.md). Each addon's own README has its full reference:
+[PathPack](PathPack/README.md) · [PathPack - Priest](PathPack-Priest/README.md) ·
+[PathPack - Gear](PathPack-Gear/README.md) · [PathPack - UI](PathPack-UI/README.md).

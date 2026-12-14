@@ -55,6 +55,9 @@ error ("attempt to compare ... a secret value").
 - Patch `x.y.Z` for fixes, minor `x.Y.0` for features. Every bump gets a `CHANGELOG.md` entry in the existing
   format (`## [x.y.z]`, optional intro line, `### Added / Changed / Fixed / Removed`, `-` bullets, nested
   bullets indented by two spaces), and the `## Version:` line in the addon's `.toc` changes with it.
+- Every addon has two identical .toc files: `<Addon>_Forever.toc` (WoW Forever loads it first; WowUp's
+  Hub reads the suffix) and the plain `<Addon>.toc` fallback. Edit both the same way (or edit one and copy
+  it over the other). `tests` (npm test) and `scripts/package-release.ps1` fail if they differ.
 - Each addon's `CHANGELOG.md` is the single source of truth for the in-game **What's New** window. After
   **every** CHANGELOG edit, re-run the changelog data script so each addon's `Changelog.lua` matches:
   `powershell -ExecutionPolicy Bypass -File scripts\build-changelogs.ps1` (or `bash scripts/build-changelogs.sh`).
@@ -82,7 +85,7 @@ Players install one GitHub release zip with all four addons (WowUp: Install from
 2. Commit and push. Optional before tagging: `powershell -ExecutionPolicy Bypass -File
    scripts\package-release.ps1` and inspect `.release\` (it packages the committed `HEAD`, not edits), or
    do a dry run (below).
-3. Tag `v<PathPack core version>` (the `## Version:` in `PathPack/PathPack.toc`) and push the tag, e.g.
+3. Tag `v<PathPack core version>` (the `## Version:` in `PathPack/PathPack_Forever.toc`) and push the tag, e.g.
    `git tag v0.7.1` then `git push origin v0.7.1`. The workflow builds, checks and publishes
    "PathPack v0.7.1".
 - **Every release needs a new tag that matches the core version.** A release with only sub-addon changes
@@ -91,5 +94,8 @@ Players install one GitHub release zip with all four addons (WowUp: Install from
 - A tag that already has a release fails the job. Never reuse or move a tag.
 - Dry run: Actions tab > Release > Run workflow. It builds and checks the zip and uploads it as a workflow
   artifact, without publishing anything.
-- Never ship `tests/`, `scripts/`, `.github/`, `CLAUDE.md` or an addon's `.pkgmeta` ignore paths. The build
-  checks this and fails if any of them would be in the zip.
+- Never ship `tests/`, `scripts/`, `.github/`, `.previews/`, `CLAUDE.md` or an addon's `.pkgmeta` ignore
+  paths. The build checks this and fails if any of them would be in the zip.
+- The release has `PathPack-<tag>-forever.zip` and `release.json` (flavor `forever`, interface 16001). WowUp
+  maps its WoW Forever client to the `forever` flavor; without `release.json` it only takes a zip whose
+  name ends in `-forever.zip` or `-camelot.zip`. Keep both.

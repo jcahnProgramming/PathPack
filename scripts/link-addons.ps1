@@ -3,7 +3,8 @@
     Links every addon folder in this repo into the WoW Forever AddOns folder using directory junctions.
 
 .DESCRIPTION
-    An "addon folder" is any top-level folder of the repo that contains a .toc file.
+    An "addon folder" is any top-level folder of the repo that contains a .toc file
+    (<Addon>.toc and/or <Addon>_Forever.toc).
     Idempotent and non-destructive:
       - A junction that already points at the right folder is left alone.
       - A real folder, file, or junction pointing elsewhere is reported and NOT touched.

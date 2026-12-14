@@ -9,7 +9,8 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 count=0
 for dir in "$repo"/*/; do
 	name=$(basename "$dir")
-	[[ -f "$dir/$name.toc" && -f "$dir/CHANGELOG.md" ]] || continue
+	# An addon folder: <Addon>.toc or <Addon>_Forever.toc.
+	[[ ( -f "$dir/$name.toc" || -f "$dir/${name}_Forever.toc" ) && -f "$dir/CHANGELOG.md" ]] || continue
 	LC_ALL=C awk '
 	function strip(s) {
 		while (match(s, /\[[^]]*\]\([^)]*\)/)) {

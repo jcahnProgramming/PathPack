@@ -3,6 +3,7 @@
 //   * top-level locals <= 200 (Lua 5.1: "too many local variables")
 //   * upvalues per function <= 60 (Lua 5.1 limit)
 //   * LF line endings (CLAUDE.md)
+//   * every addon has <Addon>_Forever.toc, identical to its plain <Addon>.toc (when run on the whole repo)
 //   node tools/static.js [file.lua ...]
 const fs = require('fs');
 const path = require('path');
@@ -80,6 +81,20 @@ function maxUpvalues(ast) {
 
 const files = process.argv.length > 2 ? process.argv.slice(2) : addonFiles();
 let bad = 0;
+
+// Every addon ships <Addon>_Forever.toc and (as a fallback) an identical <Addon>.toc.
+if (process.argv.length <= 2) {
+  for (const d of fs.readdirSync(repo)) {
+    const dir = path.join(repo, d);
+    if (!fs.statSync(dir).isDirectory() || !fs.readdirSync(dir).some(f => f.endsWith('.toc'))) continue;
+    const forever = path.join(dir, d + '_Forever.toc'), plain = path.join(dir, d + '.toc');
+    if (!fs.existsSync(forever)) { bad++; console.log('FAIL', `${d}/${d}_Forever.toc is missing`); continue; }
+    if (fs.existsSync(plain) && fs.readFileSync(plain, 'utf8') !== fs.readFileSync(forever, 'utf8')) {
+      bad++; console.log('FAIL', `${d}/${d}.toc and ${d}/${d}_Forever.toc differ (keep them identical)`); continue;
+    }
+    console.log('ok  ', `${d}: ${d}_Forever.toc` + (fs.existsSync(plain) ? ` = ${d}.toc` : ''));
+  }
+}
 for (const f of files) {
   const rel = path.relative(repo, f).split(path.sep).join('/');
   const src = fs.readFileSync(f, 'utf8');

@@ -1,6 +1,14 @@
 -- Generated from CHANGELOG.md by scripts/build-changelogs.ps1 (or .sh). Do not edit by hand.
 local _, ns = ...
 ns.CHANGELOG = {
+	{ version = "0.7.1", date = nil, items = {
+		{ "p", 0, "WowUp polish: PathPack now installs and updates in WowUp as a WoW Forever addon, and is set up to show correctly in WowUp's search (WowUp Hub). No in-game changes." },
+		{ "h", 0, "Fixed" },
+		{ "b", 1, "WowUp could skip the PathPack download on a WoW Forever install. The release listed the zip for every game version except WoW Forever, and WowUp looks for \"forever\". The release's release.json now lists the zip under WoW Forever only, and the zip is named PathPack-v0.7.1-forever.zip, which is the name WowUp looks for when it can't read release.json." },
+		{ "h", 0, "Changed" },
+		{ "b", 1, "All four addons (PathPack, PathPack - Priest, PathPack - Gear, PathPack - UI) now ship a WoW Forever .toc (PathPack_Forever.toc and so on) next to the plain one, as Questie and other Forever addons do. WoW Forever loads it, and WowUp's search reads it to list PathPack under WoW Forever. Both files are identical; the release build fails if they ever differ. The other addons keep their versions: only this file was added." },
+		{ "b", 1, "The GitHub page is now a player-facing landing page: what each addon does, how to install and update (WowUp or manual), getting started, and how to report bugs. Developer notes moved to CONTRIBUTING.md. It also has a Buy Me a Coffee link (shown on the repo and in WowUp) and a place for screenshots that WowUp shows. None of this is part of the addon download." },
+	} },
 	{ version = "0.7.0", date = nil, items = {
 		{ "h", 0, "Added" },
 		{ "b", 1, "What's New window: after an update, PathPack shows once what changed in every PathPack addon you use." },

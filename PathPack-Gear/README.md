@@ -1,5 +1,10 @@
 # PathPack - Gear
 
+> **PathPack - Gear** puts an upgrade % and a one-line reason on every item tooltip. It's part of the
+> [PathPack](../README.md) pack and also works on its own. Its stat weights are still placeholders, so
+> treat the numbers as rough for now. Install the whole pack from the [main page](../README.md#install).
+> This page is the full reference.
+
 PathPack - Gear shows, on the tooltip of any item you hover, what % upgrade it is for you on WoW
 Forever, plus one line saying why:
 
@@ -209,8 +214,8 @@ the debug log once per session.
 
 This addon lives in the PathPack monorepo (`PathPack-Gear/` in the repo). The repo's
 `scripts\link-addons.ps1` junctions it into the WoW Forever AddOns folder together with the other
-addons; see [Local testing](../README.md#local-testing) in the repo README. Release zips are built
-from this folder's `.pkgmeta`; see [Packaging](../README.md#packaging).
+addons; see [Local testing](../CONTRIBUTING.md#local-testing) in CONTRIBUTING.md. Release zips are built
+from this folder's `.pkgmeta`; see [Packaging](../CONTRIBUTING.md#packaging-and-releases).
 
 ## Roadmap
 

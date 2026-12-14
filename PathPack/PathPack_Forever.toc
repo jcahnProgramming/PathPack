@@ -1,0 +1,32 @@
+## Interface: 16001
+## Title: PathPack
+## Notes: Shared core for PathPack class packs (settings window, theme presets, minimap button, saved state, feature toggles) plus General features: Time To Level (with a leveling history window), a group buff menu and timer window, and Soulstone Watch. Shows What's New after updates.
+## Author: Path
+## Version: 0.7.1
+## SavedVariables: PathPackDB
+## SavedVariablesPerCharacter: PathPackCharDB
+
+Libs\Libs.xml
+
+Core\API.lua
+Core\DebugLog.lua
+Core\DB.lua
+Core\Theme.lua
+Core\Panel.lua
+Core\Registry.lua
+Core\Buffs.lua
+Core\SettingsUI.lua
+Core\Slash.lua
+Core\General.lua
+Changelog.lua
+
+Features\PlayedTime.lua
+Features\TimeToLevel.lua
+Features\TTLHistory.lua
+Features\TTLHistoryWindow.lua
+Features\GroupBuffsMenu.lua
+Features\GroupBuffsTimers.lua
+Features\SoulstoneWatch.lua
+Features\MinimapButton.lua
+Features\WhatsNew.lua
+Features\About.lua
